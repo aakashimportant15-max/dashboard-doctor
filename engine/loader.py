@@ -24,6 +24,164 @@ def _cfg(key: str, default: Any) -> Any:
     return settings.get(key, default, section="loader")
 
 
+_MB = 1024 * 1024
+
+
+def _csv_chunk_cfg() -> tuple[float, int, int, int, int]:
+    """(chunk_threshold_bytes, chunk_rows, max_rows, sample_seed, chunk_threshold_mb)."""
+    from engine import settings
+
+    return (
+        float(settings.get("chunk_threshold_mb", 100, section="loader")) * _MB,
+        int(settings.get("chunk_rows", 200000, section="loader")),
+        int(settings.get("max_rows", 500000, section="loader")),
+        int(settings.get("sample_seed", 42, section="loader")),
+        float(settings.get("chunk_threshold_mb", 100, section="loader")),
+    )
+
+
+def _coerce_dtypes(df: pd.DataFrame) -> pd.DataFrame:
+    """Re-apply pandas-style type inference after string-mode chunked reading.
+
+    Chunks are read with dtype=str so mixed chunks cannot create mixed-type
+    columns; after concatenation each column is coerced exactly the way the
+    whole-file read would have inferred it: numeric if every value parses,
+    bool for True/False columns, otherwise left as text.
+    """
+    for col in df.columns:
+        s = df[col]
+        if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+            continue
+        sn = s.dropna()
+        if sn.empty:
+            continue
+        if not sn.map(lambda v: isinstance(v, str)).all():
+            continue
+        try:
+            df[col] = pd.to_numeric(s)
+            continue
+        except (ValueError, TypeError):
+            pass
+        low = sn.str.strip().str.lower()
+        if low.isin(["true", "false"]).all():
+            df[col] = low.map({"true": True, "false": False}).reindex(s.index)
+    return df
+
+
+def _csv_header_skiprows(
+    source: Path | io.BytesIO, enc: str
+) -> tuple[list[int] | None, str | None]:
+    """Detect junk rows above the header from the first rows only (bounded RAM)."""
+    candidates = int(_cfg("header_max_candidates", 10))
+    min_ratio = float(_cfg("header_min_nonnull_ratio", 0.6))
+    if isinstance(source, io.BytesIO):
+        source.seek(0)
+    try:
+        peek = pd.read_csv(source, encoding=enc, nrows=candidates + 1)
+    except Exception:
+        return None, None
+    finally:
+        if isinstance(source, io.BytesIO):
+            source.seek(0)
+    if peek.empty:
+        return None, None
+    for idx in range(min(candidates, len(peek))):
+        if _looks_like_header(peek, idx, min_ratio):
+            if idx == 0:
+                return None, None
+            return list(range(idx)), (
+                f"Header row moved from row 1 to row {idx + 1}; skipped {idx} junk/title row(s)."
+            )
+    return None, None
+
+
+def _read_csv_chunked(source: Path | io.BytesIO, enc: str) -> tuple[pd.DataFrame, list[str]]:
+    """Stream a large CSV in bounded chunks and keep a deterministic sample.
+
+    Pass 1 counts rows chunk by chunk (nothing is accumulated); if the total
+    fits within max_rows the second pass keeps every row (still never holding
+    more than one chunk + the growing frame), otherwise each chunk contributes
+    a proportional deterministic sample (seed + chunk index) of at most
+    max_rows rows overall. Input is never mutated and never written to disk.
+    """
+    _threshold, chunk_rows, max_rows, seed, _mb = _csv_chunk_cfg()
+    warnings: list[str] = []
+    if isinstance(source, io.BytesIO):
+        source.seek(0)
+
+    # header detection on a tiny peek only (cheap, bounded)
+    skip, header_warn = _csv_header_skiprows(source, enc)
+    kwargs: dict[str, Any] = {"encoding": enc, "chunksize": chunk_rows, "dtype": str}
+    if skip:
+        kwargs["skiprows"] = skip
+        warnings.append(header_warn)
+
+    total = 0
+    for chunk in pd.read_csv(source, **kwargs):
+        total += len(chunk)
+    if total == 0:
+        return pd.DataFrame(), warnings
+
+    if isinstance(source, io.BytesIO):
+        source.seek(0)
+
+    def _chunks() -> Any:
+        return pd.read_csv(source, **kwargs)
+
+    if total <= max_rows:
+        df = pd.concat([c for c in _chunks()], ignore_index=True)
+        df = _coerce_dtypes(df)
+        return df, warnings
+
+    # proportional per-chunk sampling: chunk i contributes round(K * n_i / N)
+    parts: list[pd.DataFrame] = []
+    taken = 0
+    for i, chunk in enumerate(_chunks()):
+        k = min(len(chunk), int(round(max_rows * len(chunk) / total)))
+        if k > 0:
+            parts.append(chunk.sample(n=k, random_state=seed + i))
+        taken += k
+    df = pd.concat(parts, ignore_index=True)
+    if len(df) > max_rows:  # rounding overshoot: trim deterministically
+        df = df.sample(n=max_rows, random_state=seed).reset_index(drop=True)
+    df = _coerce_dtypes(df)
+    warnings.append(
+        f"File has {total} rows, above the limit of {max_rows}; "
+        f"deterministically sampled {len(df)} rows (seed={seed})."
+    )
+    return df, warnings
+
+
+def _encoding_fallback_chunked(
+    source: Path | io.BytesIO,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Encoding fallback for the chunked (large-file) CSV path."""
+    warnings: list[str] = []
+    last_error: Exception | None = None
+    for enc in ("utf-8", "utf-8-sig", "latin-1"):
+        try:
+            df, chunk_warns = _read_csv_chunked(source, enc)
+            if enc == "latin-1":
+                warnings.append("File was not valid UTF-8; decoded with latin-1.")
+            warnings.extend(chunk_warns)
+            return df, warnings
+        except UnicodeDecodeError as exc:
+            last_error = exc
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame(), warnings
+        except pd.errors.ParserError:
+            # malformed (ragged) huge CSV: fall back to the whole-file ragged
+            # reader (only malformed files pay the extra memory)
+            if isinstance(source, io.BytesIO):
+                source.seek(0)
+                df = _read_ragged_csv(source.getvalue(), enc)
+            else:
+                df = _read_ragged_csv(source, enc)
+            warnings.append("Header row moved: skipped ragged junk/title row(s) above the header.")
+            return df, warnings
+    raise LoadError(f"Could not decode file with utf-8, utf-8-sig or latin-1: {last_error}")
+
+
 def _encoding_fallback(
     source: Path | io.BytesIO, sheet: str | None, kwargs: dict[str, Any]
 ) -> tuple[pd.DataFrame, list[str]]:
@@ -178,6 +336,37 @@ def load_file(path: str | Path, sheet: str | None = None) -> tuple[pd.DataFrame,
     p = Path(path)
     if not p.exists() or not p.is_file():
         raise LoadError(f"File not found: {p}")
+    suffix = p.suffix.lower()
+    if suffix in (".xlsx", ".xls"):
+        size_mb = p.stat().st_size / _MB
+        limit = float(_cfg("max_excel_mb", 100))
+        if size_mb > limit:
+            raise LoadError(
+                f"Excel file too large to open safely ({size_mb:.0f} MB > {limit:g} MB limit). "
+                "Please export the sheet as CSV and upload that instead."
+            )
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            raise LoadError(f"Cannot read file: {exc}") from exc
+        return load_bytes(data, p.name, sheet=sheet)
+    if suffix in (".csv", ".txt", ""):
+        threshold_mb = float(_cfg("chunk_threshold_mb", 100))
+        size_mb = p.stat().st_size / _MB
+        if size_mb > threshold_mb:
+            # stream straight from disk: the file bytes are never copied whole
+            try:
+                df, warnings = _encoding_fallback_chunked(p)
+            except LoadError:
+                raise
+            except Exception as exc:
+                raise LoadError(f"Cannot read file: {exc}") from exc
+            return _finalize(df, warnings, skip_header_detect=True)
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            raise LoadError(f"Cannot read file: {exc}") from exc
+        return load_bytes(data, p.name, sheet=sheet)
     try:
         data = p.read_bytes()
     except OSError as exc:
@@ -195,6 +384,13 @@ def load_bytes(data: bytes, name: str, sheet: str | None = None) -> tuple[pd.Dat
     warnings: list[str] = []
 
     if suffix in (".xlsx", ".xls"):
+        size_mb = len(data) / _MB
+        limit = float(_cfg("max_excel_mb", 100))
+        if size_mb > limit:
+            raise LoadError(
+                f"Excel file too large to open safely ({size_mb:.0f} MB > {limit:g} MB limit). "
+                "Please export the sheet as CSV and upload that instead."
+            )
         buffer = io.BytesIO(data)
         try:
             sheets = list(pd.ExcelFile(buffer).sheet_names)
@@ -221,16 +417,29 @@ def load_bytes(data: bytes, name: str, sheet: str | None = None) -> tuple[pd.Dat
                 f"Multiple sheets found: {sheets}. Used '{sheets[0] if sheets else ''}'."
             )
     elif suffix in (".csv", ".txt", ""):
+        threshold = float(_cfg("chunk_threshold_mb", 100)) * _MB
+        if len(data) > threshold:
+            df, chunk_warns = _encoding_fallback_chunked(io.BytesIO(data))
+            warnings.extend(chunk_warns)
+            return _finalize(df, warnings, skip_header_detect=True)
         df, enc_warn = _encoding_fallback(io.BytesIO(data), None, {})
         warnings.extend(enc_warn)
     else:
         raise LoadError(f"Unsupported file type: '{suffix}'. Supported: .csv, .xlsx, .xls")
 
+    return _finalize(df, warnings)
+
+
+def _finalize(
+    df: pd.DataFrame, warnings: list[str], skip_header_detect: bool = False
+) -> tuple[pd.DataFrame, list[str]]:
+    """Shared post-load steps: strip, header check, dup rename, size guard, empties."""
     df = _strip_column_names(df)
-    df, header_warn = _detect_header_row(df)
-    if header_warn:
-        warnings.append(header_warn)
-        df = _strip_column_names(df)
+    if not skip_header_detect:
+        df, header_warn = _detect_header_row(df)
+        if header_warn:
+            warnings.append(header_warn)
+            df = _strip_column_names(df)
     df, dup_warn = _rename_duplicate_columns(df)
     if dup_warn:
         warnings.append(dup_warn)

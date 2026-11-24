@@ -16,6 +16,10 @@ def render() -> None:
     quality = report.get("quality", {})
     meta = report.get("meta", {})
 
+    note = state.sample_note(report)
+    if note:
+        st.info(f"ℹ️ {note}")
+
     pii = state.pii_columns(report)
     if pii:
         st.warning(

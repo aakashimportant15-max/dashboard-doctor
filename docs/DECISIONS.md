@@ -289,3 +289,33 @@ general rule change recorded here.
     (observed as columns named "2024-01-01 05:00:00" / "nan" / "23.92...").
     Now the type check uses the raw values; NaN-in-early-row CSVs keep their
     header. Benchmark still 31 cases / 100% top-1 and top-3.
+69. **600 MB upload cap, config-driven**: `.streamlit/config.toml` gets
+    `maxUploadSize = 600`; the only other place the number lives is
+    `rules.yaml loader.max_upload_mb: 600`, which drives the upload-widget
+    label/help text and the friendly "file too large" message.
+70. **Chunked CSV loading (memory-safe)**: CSVs above
+    `loader.chunk_threshold_mb` (100) stream through `pandas.read_csv
+    (chunksize=loader.chunk_rows)` — pass 1 counts rows (nothing
+    accumulated), pass 2 keeps every row when the total fits `max_rows`,
+    else per-chunk proportional deterministic sampling
+    (`seed + chunk index`, final trim with `seed`) of at most `max_rows`
+    rows. Chunks are read with `dtype=str` and re-inferred once after
+    concatenation (`_coerce_dtypes`), so mixed chunks cannot create
+    mixed-type columns; dtypes and values were verified identical to the
+    whole-file path. `load_file` streams big CSVs straight from the path
+    (no full-byte copy); `load_bytes` streams from `io.BytesIO` and writes
+    nothing to disk (guarded by a monkeypatched `open`). The existing
+    "File has N rows, above the limit..." warning keeps the real total.
+    Junk-title header detection happens on a small `nrows` peek, so the
+    header fix still works on huge files.
+71. **Excel cannot be chunked**: `.xlsx/.xls` above `loader.max_excel_mb`
+    (100) raise a friendly LoadError suggesting CSV export, in both
+    `load_file` and `load_bytes`.
+72. **App large-file UX**: spinner "Reading large file, sampling..." during
+    load; oversize uploads (checked in `analyze_current`, not just `ingest`)
+    get a friendly message with no traceback; Overview shows
+    "Analysed a 500,000-row sample of 1,487,712 rows." parsed from the
+    loader warning (loader warnings are now merged into the report).
+73. **Measured peaks (tracemalloc, ~150 MB synthetic CSV, 1.6M rows)**:
+    whole-file path 231 MB, chunked path 63 MB (27%). Loader warnings are
+    also merged into the report so the Markdown/JSON exports show them.

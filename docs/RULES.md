@@ -216,3 +216,17 @@ Streamlit app (Week 2 Part B):
 - App: fixes rendered as readable lines ("name on columns: detail (+N points)"),
   stats as "p<0.001" / "r=0.62 (p<0.001)", missing patterns as a Data insight
   card, sys.path fix for plain `streamlit run`, server.address=localhost.
+
+## 15. Large-file loading (600 MB uploads)
+
+`rules.yaml -> loader`:
+- `max_upload_mb: 600` — upload cap; mirrored by `.streamlit/config.toml`
+  `maxUploadSize = 600`; drives the app label/help and the oversize message.
+- `chunk_threshold_mb: 100` — CSVs above this stream chunk-by-chunk
+  (`chunk_rows: 200000`); deterministic sample capped at `max_rows`;
+  total row count reported in the existing warning.
+- `max_excel_mb: 100` — larger Excel files get a friendly "export to CSV"
+  error instead of an unbounded in-memory load.
+- Chunks are read as strings and re-typed once after concatenation
+  (`loader._coerce_dtypes`), matching whole-file pandas inference
+  (numeric / bool / text; dates stay text as pandas infers them).

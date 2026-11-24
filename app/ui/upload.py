@@ -14,10 +14,18 @@ def render() -> None:
     state.init_session()
     if st.session_state[state.K_ERROR]:
         st.error(st.session_state[state.K_ERROR])
+    limit_mb = state.upload_limit_mb()
     file = st.file_uploader(
-        "Upload a CSV or Excel file (.csv, .xlsx, .xls) — processed in memory only",
+        f"Upload a CSV or Excel file (.csv, .xlsx, .xls) — processed in memory only "
+        f"(up to {limit_mb} MB)",
         type=["csv", "xlsx", "xls"],
         key="dd_uploader",
+        help=(
+            f"Upload limit: {limit_mb} MB. CSV files above "
+            f"{state._large_csv_mb():g} MB are read in chunks and deterministically "
+            "sampled; Excel files above 100 MB should be exported to CSV. "
+            "Nothing is written to disk."
+        ),
     )
 
     sheets = state.sheet_options(file)
@@ -78,7 +86,8 @@ def render() -> None:
         st.session_state[state.K_TARGET] = params[0]
         st.session_state[state.K_MEASURE] = params[1]
         st.session_state[state.K_AUDIENCE] = params[2]
-        state.analyze_current(st.session_state["dd_file_bytes"], file.name)
+        with st.spinner("Reading large file, sampling..."):
+            state.analyze_current(st.session_state["dd_file_bytes"], file.name)
         st.session_state["dd_analyzed_name"] = file.name
         st.session_state["dd_analyzed_params"] = params
         st.rerun()

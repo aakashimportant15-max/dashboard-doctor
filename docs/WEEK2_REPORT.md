@@ -234,3 +234,49 @@ export (3 charts + inlined plotly.js): 228,520 B  < 5,000,000 B
 AppTest on the synthetic 500k CSV: upload → no exception, 4 KPI metrics,
 3 charts, export HTML < 5 MB with no `src="http` — covered by
 `tests/test_app.py::test_export_and_apptest_on_synthetic_500k_frame`.
+
+## Addendum 2 — 600 MB uploads + memory-safe large-file loading
+
+- `.streamlit/config.toml`: `maxUploadSize = 600`, `address = "localhost"`,
+  `gatherUsageStats = false`. The 600 MB figure is only duplicated in
+  `rules.yaml (loader.max_upload_mb)`, which drives the upload-widget
+  label/help and the friendly oversize message.
+- Chunked CSV loading (`engine/loader.py`): files above
+  `loader.chunk_threshold_mb` (100) are streamed with pandas `chunksize`
+  (`loader.chunk_rows: 200000`): pass 1 counts rows, pass 2 keeps all rows
+  if the total fits `max_rows`, else proportional deterministic per-chunk
+  sampling capped at `max_rows`. Chunks are read as strings and re-inferred
+  once after concatenation — dtypes and values verified identical to the
+  whole-file path. Works for `load_file` (streams from the path, no full
+  byte copy) and `load_bytes` (BytesIO, nothing written to disk — guarded
+  by a monkeypatched `open` in the test). Excel above `loader.max_excel_mb`
+  (100) returns a friendly "export to CSV" error instead of loading.
+- App: spinner "Reading large file, sampling...", friendly oversize message
+  (no traceback), and an Overview note "Analysed a 500,000-row sample of
+  1,487,712 rows." parsed from the loader warning.
+
+### Measured peak memory (tracemalloc, real run)
+
+```
+$ pytest tests/test_large_files.py -q -s
+peak memory: whole=231 MB, chunked=63 MB (27%)
+2 passed in ~100s
+```
+
+(~150 MB synthetic telemetry CSV, 1.6 M rows, written to a pytest temp dir;
+"whole" = threshold forced off, "chunked" = threshold forced to 0 via
+`settings.set_override` — the same mechanism the test suite uses everywhere.)
+
+### Real outputs
+
+```
+$ pytest --cov=engine
+267 passed
+TOTAL   1942   178   91%
+$ ruff check .                  All checks passed!
+$ black --check .               48 files would be left unchanged.
+$ python benchmarks/run_benchmark.py
+Cases: 31 | Top-1 match: 100.0% | Top-3 match: 100.0%
+$ streamlit run app/main.py  (plain, no flags)
+HTTP 200 on / and /_stcore/health, no config errors in the log
+```

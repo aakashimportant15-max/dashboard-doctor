@@ -20,6 +20,7 @@ from engine import (
     loader,
     pipeline,
     renderer,
+    settings as engine_settings,
     stats_tests,
 )
 
@@ -41,11 +42,34 @@ K_EXPORT_MD = "dd_export_md"
 K_EXPORT_JSON = "dd_export_json"
 K_EXPORT_PNG = "dd_export_png"
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB in-memory limit
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # legacy fallback; real limit comes from rules.yaml
 
 SUPPORTED_SUFFIXES = (".csv", ".xlsx", ".xls")
 
 AUDIENCES = ("analyst", "executive")
+
+
+def upload_limit_mb() -> int:
+    """Upload cap in MB, read from config/rules.yaml (loader.max_upload_mb)."""
+    return int(engine_settings.get("max_upload_mb", 600, section="loader"))
+
+
+def _large_csv_mb() -> float:
+    """CSV chunking threshold in MB (loader.chunk_threshold_mb)."""
+    return float(engine_settings.get("chunk_threshold_mb", 100, section="loader"))
+
+
+def sample_note(report: dict[str, Any] | None) -> str | None:
+    """'Analysed a 500,000-row sample of 1,487,712 rows.' when sampling happened."""
+    if not report:
+        return None
+    import re as _re
+
+    for w in report.get("warnings", []):
+        m = _re.search(r"File has (\d+) rows, above the limit of (\d+)", str(w))
+        if m:
+            return f"Analysed a {int(m.group(2)):,}-row sample of {int(m.group(1)):,} rows."
+    return None
 
 
 # ---------------------------------------------------------------- session init
@@ -96,10 +120,12 @@ def ingest(file: Any) -> None:
         )
         return
     data = file.getvalue()  # bytes stay in memory only
-    if len(data) > MAX_UPLOAD_BYTES:
+    limit_mb = upload_limit_mb()
+    if len(data) > limit_mb * 1024 * 1024:
         st.session_state[K_ERROR] = (
-            f"File is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
-            "Please upload a smaller file."
+            f"File is larger than the {limit_mb} MB upload limit "
+            f"({len(data) / (1024 * 1024):.0f} MB). Please upload a smaller file "
+            "or sample it before uploading."
         )
         return
     try:
@@ -123,6 +149,8 @@ def _friendly_load_error(message: str) -> str:
     """Translate loader errors into short, user-facing text (no cell values)."""
     if "File not found" in message:
         return "The file could not be read. Please re-attach it and try again."
+    if "too large" in message:  # oversize Excel: the loader message is already friendly
+        return message
     if "Cannot open Excel" in message or "Cannot read sheet" in message:
         return "The Excel file seems to be corrupted or password-protected. Try re-saving it."
     if "Could not decode" in message:
@@ -161,12 +189,24 @@ def _analyze_cached(
     df, warnings = loader.load_bytes(data, name, sheet=sheet)
     report = pipeline.analyze(df, target=target, measure=measure, audience=audience)
     warnings = list(warnings) + [w for w in report.get("warnings", []) if w not in warnings]
+    # keep the loader warnings (incl. the sampling note) inside the report so
+    # exports and sample_note() see them
+    report.setdefault("warnings", [])
+    report["warnings"] = [w for w in warnings if w not in report["warnings"]]
     report = copy.deepcopy(report)
     return df, warnings, report
 
 
 def analyze_current(data: bytes, name: str) -> None:
     """Run (or fetch cached) analysis for the current session parameters."""
+    limit_mb = upload_limit_mb()
+    if len(data) > limit_mb * 1024 * 1024:
+        st.session_state[K_ERROR] = (
+            f"File is larger than the {limit_mb} MB upload limit "
+            f"({len(data) / (1024 * 1024):.0f} MB). Please upload a smaller file "
+            "or sample it before uploading."
+        )
+        return
     try:
         df, warnings, report = _analyze_cached(
             data,

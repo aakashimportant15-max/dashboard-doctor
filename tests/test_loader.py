@@ -5,6 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from engine import settings
 from engine.loader import LoadError, data_fingerprint, load_bytes, load_file
 
 
@@ -155,3 +156,127 @@ def test_data_row_with_nan_is_not_treated_as_header(tmp_path):
     assert list(df.columns) == ["ts", "value", "status"]
     assert not any("Header row moved" in w for w in warnings_)
     assert len(df) == 3
+
+
+# --------------------------------------------------------- chunked large CSVs
+def _mixed_csv(n: int) -> bytes:
+    """Synthetic CSV exercising every inference path (int, float, NaN, bool, text)."""
+    import io
+
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    df = pd.DataFrame(
+        {
+            "id": [f"C{i:06d}" for i in range(n)],
+            "cat": rng.choice(["A", "B", "C"], n),
+            "num_int": rng.integers(1, 100, n),
+            "num_float": rng.normal(50, 5, n).round(3),
+            "num_nan": np.where(rng.random(n) < 0.1, np.nan, rng.normal(0, 1, n).round(3)),
+            "flag": np.where(rng.binomial(1, 0.3, n) == 1, "True", "False"),
+            "date": pd.date_range("2024-01-01", periods=n, freq="min").strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+        }
+    )
+    buf = io.BytesIO()
+    df.to_csv(buf, index=False)
+    return buf.getvalue()
+
+
+def _force_chunked(chunk_rows: int = 997) -> None:
+    settings.set_override("loader", "chunk_threshold_mb", 0)
+    settings.set_override("loader", "chunk_rows", chunk_rows)
+
+
+def test_chunked_path_same_columns_and_dtypes_as_whole_path():
+    data = _mixed_csv(4000)  # small but chunked via the override
+    whole, _ = load_bytes(data, "t.csv")
+    _force_chunked()
+    chunked, _ = load_bytes(data, "t.csv")
+    assert list(whole.columns) == list(chunked.columns)
+    assert dict(whole.dtypes.astype(str)) == dict(chunked.dtypes.astype(str))
+    assert whole.equals(chunked)
+
+
+def test_chunked_sample_size_and_row_count_warning():
+    data = _mixed_csv(30_000)
+    settings.set_override("loader", "chunk_threshold_mb", 0)
+    settings.set_override("loader", "chunk_rows", 1000)
+    settings.set_override("loader", "max_rows", 5000)
+    df, warnings_ = load_bytes(data, "t.csv")
+    assert len(df) <= 5000
+    assert any("File has 30000 rows, above the limit of 5000" in w for w in warnings_), warnings_
+    # deterministic: identical result twice
+    df2, _ = load_bytes(data, "t.csv")
+    assert df.equals(df2)
+    # and it really sampled from the whole file (not just the first chunks)
+    assert df["id"].min() < "C015000"  # rows from the second half are present
+
+
+def test_load_file_chunked_from_path(tmp_path):
+    data = _mixed_csv(6000)
+    path = tmp_path / "big.csv"
+    path.write_bytes(data)
+    whole, w1 = load_file(path)
+    _force_chunked()
+    chunked, w2 = load_file(path)
+    assert list(whole.columns) == list(chunked.columns)
+    assert whole.equals(chunked)
+
+
+def test_load_bytes_chunked_writes_nothing_to_disk(monkeypatch):
+    import builtins
+
+    data = _mixed_csv(6000)
+    _force_chunked(chunk_rows=500)
+
+    real_open = builtins.open
+    calls: list[tuple] = []
+
+    def guarded_open(file, mode="r", *args, **kwargs):
+        if any(m in mode for m in ("w", "a", "x", "+")):
+            calls.append((str(file), mode))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    df, warnings_ = load_bytes(data, "t.csv")
+    assert 0 < len(df) <= 30_000
+    assert calls == [], f"chunked load wrote to disk: {calls}"
+
+
+def test_oversize_excel_friendly_error():
+    import io
+
+    settings.set_override("loader", "max_excel_mb", 0)  # any xlsx is "too large"
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame({"a": [1, 2], "b": [3, 4]}).to_excel(writer, index=False)
+    with pytest.raises(LoadError) as exc_info:
+        load_bytes(buf.getvalue(), "big.xlsx")
+    message = str(exc_info.value)
+    assert "too large" in message and "CSV" in message
+
+
+def test_load_file_oversize_excel_friendly_error(tmp_path):
+    import io
+
+    settings.set_override("loader", "max_excel_mb", 0)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame({"a": [1]}).to_excel(writer, index=False)
+    path = tmp_path / "big.xlsx"
+    path.write_bytes(buf.getvalue())
+    with pytest.raises(LoadError) as exc_info:
+        load_file(path)
+    assert "too large" in str(exc_info.value)
+
+
+def test_upload_limit_read_from_rules_not_hardcoded():
+    from engine import settings
+
+    assert settings.get("max_upload_mb", None, section="loader") == 600
+    settings.set_override("loader", "max_upload_mb", 42)
+    from app import state
+
+    assert state.upload_limit_mb() == 42

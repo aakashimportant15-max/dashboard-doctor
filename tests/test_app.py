@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from app import state  # noqa: E402
+from engine import settings as engine_settings  # noqa: E402
 
 TELCO = ROOT / "data" / "sample" / "telco_churn.csv"
 
@@ -125,15 +126,17 @@ def test_ingest_rejects_unsupported_suffix():
 
 def test_ingest_rejects_oversized_file():
     state.init_session()
+    engine_settings.set_override("loader", "max_upload_mb", 0)  # force tiny limit from rules.yaml
 
     class FakeFile:
         name = "big.csv"
 
         def getvalue(self):
-            return b"a,b\n1,2\n" * (state.MAX_UPLOAD_BYTES // 8 + 1)
+            return b"a,b\n1,2\n"
 
     state.ingest(FakeFile())
-    assert "larger than" in st.session_state[state.K_ERROR]
+    error = st.session_state[state.K_ERROR]
+    assert "larger than" in error and "0 MB upload limit" in error
 
 
 def test_friendly_load_error_mapping():
@@ -340,3 +343,71 @@ def test_export_and_apptest_on_synthetic_500k_frame():
     md = at.session_state[state.K_EXPORT_MD]
     assert "Why these choices" in md
     assert elapsed < 300
+
+
+def test_streamlit_config_has_600mb_upload_limit():
+    cfg = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    assert "maxUploadSize = 600" in cfg
+    assert 'address = "localhost"' in cfg
+    assert "gatherUsageStats = false" in cfg
+
+
+def test_upload_widget_label_and_help_show_limit_from_rules():
+    engine_settings.set_override("loader", "max_upload_mb", 600)
+    assert state.upload_limit_mb() == 600
+    at = _run_app()
+    assert not at.exception
+    label = at.file_uploader[0].label
+    assert "600 MB" in label, label
+    assert "in memory" in label
+
+
+def test_oversize_upload_shows_friendly_error_no_traceback():
+    state.init_session()
+    engine_settings.set_override("loader", "max_upload_mb", 0)  # everything is "too large"
+    at = _run_app()
+    at.file_uploader[0].set_value([("small.csv", b"a,b\n1,2\n", "text/csv")])
+    at.run()
+    assert not at.exception
+    assert at.error, "expected friendly oversize message"
+    assert "larger than" in at.error[0].value
+    assert "Traceback" not in at.error[0].value
+
+
+def test_sample_note_parsed_from_loader_warning():
+    report = {
+        "warnings": [
+            "File has 1487712 rows, above the limit of 500000; "
+            "deterministically sampled 500000 rows (seed=42)."
+        ]
+    }
+    note = state.sample_note(report)
+    assert note == "Analysed a 500,000-row sample of 1,487,712 rows."
+    assert state.sample_note({"warnings": ["unrelated"]}) is None
+    assert state.sample_note(None) is None
+
+
+def test_overview_shows_sample_note_after_large_upload():
+    import io
+
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    n = 6000
+    df = pd.DataFrame(
+        {
+            "id": [f"R{i:05d}" for i in range(n)],
+            "value": rng.normal(0, 1, n),
+            "cat": rng.choice(["A", "B", "C"], n),
+        }
+    )
+    buf = io.BytesIO()
+    df.to_csv(buf, index=False)
+    at = _run_app()
+    engine_settings.set_override("loader", "max_rows", 500)
+    at.file_uploader[0].set_value([("medium.csv", buf.getvalue(), "text/csv")])
+    at.run()
+    assert not at.exception
+    notes = [i.value for i in at.info if "row sample of" in i.value]
+    assert notes, "expected the sampling note in Overview"
+    assert "Analysed a 500-row sample of 6,000 rows" in notes[0]

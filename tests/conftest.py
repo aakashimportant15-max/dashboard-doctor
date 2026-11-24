@@ -13,9 +13,11 @@ from engine import pipeline, settings
 def _reset_caches():
     """Isolate tests from shared in-memory caches (config + pipeline)."""
     settings.reset_cache()
+    settings.clear_overrides()
     pipeline.clear_cache()
     yield
     settings.reset_cache()
+    settings.clear_overrides()
     pipeline.clear_cache()
 
 

@@ -24,6 +24,10 @@ _DEFAULT_RULES: dict[str, Any] = {
         "header_max_candidates": 10,
         "date_parse_success_threshold": 0.90,
         "text_avg_length_threshold": 50,
+        "max_upload_mb": 600,
+        "chunk_threshold_mb": 100,
+        "chunk_rows": 200000,
+        "max_excel_mb": 100,
     },
     "profiler": {
         "constant_unique_threshold": 1,
@@ -182,6 +186,17 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 
 _rules_cache: dict[str, Any] | None = None
 _palettes_cache: dict[str, Any] | None = None
+_overrides: dict[tuple[str, str], Any] = {}
+
+
+def set_override(section: str, key: str, value: Any) -> None:
+    """Testing hook: force one config value until clear_overrides()."""
+    _overrides[(section, key)] = value
+
+
+def clear_overrides() -> None:
+    """Testing hook: forget all forced values."""
+    _overrides.clear()
 
 
 def get_rules() -> dict[str, Any]:
@@ -202,6 +217,8 @@ def get_section(section: str) -> dict[str, Any]:
 def get(key: str, default: Any = None, section: str | None = None) -> Any:
     """Convenience lookup: get('max_colors', section='design')."""
     if section is not None:
+        if (section, key) in _overrides:
+            return _overrides[(section, key)]
         return get_section(section).get(key, default)
     return get_rules().get(key, default)
 
