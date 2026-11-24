@@ -149,6 +149,15 @@ def correlation(num_a: pd.Series, num_b: pd.Series) -> dict[str, Any]:
     }
 
 
+def format_p_value(p: float | None) -> str:
+    """Human p-value display: 'p<0.001' below the reporting threshold, else 'p=0.0123'."""
+    if p is None:
+        return "p unknown"
+    if p < 0.001:
+        return "p<0.001"
+    return f"p={p:.4f}"
+
+
 def strength_label(effect_size: float, effect_name: str | None) -> str:
     """Human label for an effect size, using configured thresholds."""
     if effect_size is None:

@@ -131,3 +131,30 @@ general rule change recorded here.
 31. Logs carry only column names, counts and statistics; warnings never include
     cell values. `tests/test_offline.py` enforces the import ban and proves
     `analyze()` runs with sockets disabled.
+
+## Review round (second pass fixes, all covered by new tests)
+
+32. **Per-chart insights**: `generate_insights(df, meta, chart_config)` now filters
+    the ranked pool to insights whose evidence columns intersect the chart's own
+    x/y, so each chart shows only its own insights (two charts about the same
+    columns may legitimately share one). The `--json` pipeline passes each
+    recommendation into the filter.
+33. **Near-uniform share insights suppressed**: a Share insight is kept only when
+    the top share is dominant (>= 0.6) or beats the runner-up by >= 0.15
+    (`insights.share_min_gap` / `share_dominant_min` in rules.yaml). This kills the
+    meaningless "Male accounts for 50.8% of gender" insight.
+34. **No pies below 3 categories** (`charts.pie_min_categories: 3`): a 2-slice pie
+    is strictly worse than a bar of the same two values, so the gender pie can no
+    longer appear anywhere, including the top 3.
+35. **max_colors warning counts colors actually used**: categories shown (bar/pie,
+    capped by top_n), series count (scatter/line/box/histogram), palette length for
+    heatmap color scales. A 3-category chart on Okabe-Ito no longer warns "8 colors".
+36. **p-value display**: new `stats_tests.format_p_value()` shows "p<0.001" below the
+    0.001 reporting threshold and "p=0.0123" otherwise; used in the CLI stats line
+    and in all insight significance strings.
+37. **Main measure prefers clean numerics**: `_pick_main_measure` ranks plain
+    `numeric` columns above `numeric_as_text` (then by cardinality), so telco's main
+    measure (and KPI) is `MonthlyCharges`, not the blank-ridden text-stored
+    `TotalCharges`.
+38. Plain `pytest` (not `python -m pytest`) works now: `pythonpath = ["."]` added to
+    the pytest config in `pyproject.toml`.

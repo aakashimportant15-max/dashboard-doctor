@@ -101,12 +101,27 @@ def check_design(
     max_colors = int(
         _cfg("manager_max_colors", 5) if audience == "manager" else _cfg("max_colors", 7)
     )
-    if config.palette and len(palette) > max_colors:
+
+    def _colors_actually_used(config: ChartConfig, df: pd.DataFrame, palette: list[str]) -> int:
+        """How many colors this chart would really render (categories or series)."""
+        if config.chart in ("bar", "horizontal_bar", "pie", "donut") and config.x in df.columns:
+            n = int(df[config.x].nunique())
+            if config.top_n:
+                n = min(n, int(config.top_n))
+            return max(1, min(n, len(palette)))
+        if config.chart in ("scatter", "line", "box", "histogram"):
+            return 2 if (config.chart in ("scatter", "box") and config.x and config.y) else 1
+        if config.chart == "heatmap":
+            return len(palette)  # color scale spans the palette
+        return len(palette)
+
+    used_colors = _colors_actually_used(config, df, palette) if config.palette else 0
+    if used_colors > max_colors:
         add(
             "medium",
             "max_colors",
-            f"Palette '{config.palette}' has {len(palette)} colors; use at most {max_colors} "
-            f"for {audience} audience.",
+            f"This chart would use {used_colors} colors (palette '{config.palette}'); "
+            f"use at most {max_colors} for {audience} audience.",
             f"Use the first {max_colors} palette colors.",
             auto_fixable=False,
         )

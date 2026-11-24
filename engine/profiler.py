@@ -286,11 +286,16 @@ def _pick_main_measure(profile: dict[str, Any]) -> str | None:
     hints = [h.lower() for h in _cfg("measure_name_hints", [])]
     numeric_types = ("numeric", "numeric_as_text")
     candidates = [(c, i) for c, i in profile["columns"].items() if i["type"] in numeric_types]
-    hinted = [(c, i) for c, i in candidates if any(h in c.lower() for h in hints)]
+    hinted = [(c, i) for c, i in candidates if any(str(h) in c.lower() for h in hints)]
     pool = hinted or candidates
     if not pool:
         return None
-    return max(pool, key=lambda ci: ci[1]["unique"])[0]
+
+    def rank(ci: tuple[str, dict[str, Any]]) -> tuple[int, int]:
+        # clean numeric beats numeric-stored-as-text, then higher cardinality
+        return (1 if ci[1]["type"] == "numeric" else 0, int(ci[1]["unique"]))
+
+    return max(pool, key=rank)[0]
 
 
 def profile(df: pd.DataFrame) -> dict[str, Any]:

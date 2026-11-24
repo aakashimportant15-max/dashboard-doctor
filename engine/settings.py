@@ -107,6 +107,7 @@ _DEFAULT_RULES: dict[str, Any] = {
         "w_readability": 0.3,
         "w_insight_value": 0.2,
         "pie_max_categories": 5,
+        "pie_min_categories": 3,
         "small_cat_max": 7,
         "med_cat_max": 20,
         "top_n_others": 10,
@@ -119,6 +120,8 @@ _DEFAULT_RULES: dict[str, Any] = {
     "insights": {
         "min_rows": 30,
         "top_share_threshold": 0.5,
+        "share_min_gap": 0.15,
+        "share_dominant_min": 0.6,
         "gap_ratio": 1.5,
         "outlier_iqr_k": 1.5,
         "max_insights": 8,

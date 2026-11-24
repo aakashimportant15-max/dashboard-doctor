@@ -59,6 +59,7 @@ charts:
   w_readability: 0.3
   w_insight_value: 0.2
   pie_max_categories: 5            # share-of-total charts only up to this many cats
+  pie_min_categories: 3            # below this a bar is strictly better than a pie
   small_cat_max: 7                 # vertical bar up to this many categories
   med_cat_max: 20                  # horizontal bar up to this
   top_n_others: 10                 # >med categories: top N + Others
@@ -74,6 +75,8 @@ kpi:
 insights:
   min_rows: 30                     # suppress insights below this sample size
   top_share_threshold: 0.5         # one category with > this share => Share insight
+  share_min_gap: 0.15              # top share must beat runner-up by this (or be dominant)
+  share_dominant_min: 0.6          # ...unless the top share itself is at least this
   gap_ratio: 1.5                   # top group vs bottom group ratio for Gap insight
   outlier_iqr_k: 1.5
   max_insights: 8

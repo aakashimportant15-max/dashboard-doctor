@@ -19,16 +19,18 @@ A complete, rule-based, privacy-first **engine** (no UI, no Streamlit):
 - `scripts/` — `run_cli.py` (readable report, `--json`, `--target`, `--measure`)
   and the synthetic data generators (seed=42).
 - `benchmarks/` — 31-case chart gold set + runner writing `results.md`.
-- `tests/` — 160 tests including hypothesis property tests and the offline tests.
+- `tests/` — 173 tests including hypothesis property tests and the offline tests.
 - `config/rules.yaml` + `config/palettes.yaml` — every threshold and weight.
 
 ## 2. Test results (real)
 
-Command: `.venv\Scripts\python -m pytest tests\ -v`
+Command: `pytest --cov=engine` (plain pytest works since `pythonpath = ["."]`)
 
 ```
-============================ 160 passed in 18.79s =============================
+173 passed in 31.67s
 ```
+
+Coverage table below is from `pytest --cov=engine` on the same run (TOTAL 91%).
 
 Test groups: loader, cleaning, profiler, quality, stats_tests, chart_rules, kpi,
 insights, design_rules, pipeline, messy_files (every file in data/messy),
@@ -93,17 +95,17 @@ exist; two benchmark cases accept a second legitimately-correct chart type
 ### telco_churn.csv (`python scripts\run_cli.py data\sample\telco_churn.csv`)
 
 ```
-Quality score: 93.3 / 100 (grade A)
+Quality score: 94.2 / 100 (grade A)
 Penalties:
   wrong_dtype: -5 (cap 15) - numeric stored as text: TotalCharges
-  outliers: -1.69 (cap 10) - outliers in: TotalCharges
+  outliers: -0.84 (cap 10) - outliers in: TotalCharges
 Suggested fixes (impact = score gain if applied):
   wrong_dtype [TotalCharges] impact +5.0
-  outliers [TotalCharges] impact +1.69
+  outliers [TotalCharges] impact +0.84
 
 KPIs:
-  Total TotalCharges: 17.56M
-  Average TotalCharges: 2,512.08  (median 2066.36)
+  Total MonthlyCharges: 488.4K
+  Average MonthlyCharges: 69.77  (median 70.41)
   Churn rate: 25.7%
   Top Contract: 53.3%   ('Month-to-month', 3731 of 7000 rows)
 
@@ -111,14 +113,14 @@ Top charts:
   #1 BAR (score 76.94, role: comparison)  x=Contract y=Churn agg=rate
      why: Bar chart: 'Contract' has 3 categories and 'Churn' is a binary target
      shown as a rate, so a sorted bar compares groups clearly.
-     stats: p=4.9e-201, eta_squared=0.1235
-     insights: Month-to-month has a rate 9.1x higher than Two year
-               (0.40 vs 0.04) for 'Contract'. [p=0.0000, eta_squared=0.1235]
-  #2 PIE (score 59.0, role: share)        x=gender
+     stats: p<0.001, eta_squared=0.1235
+     insights (this chart's own): Month-to-month has a rate 9.1x higher than
+     Two year (0.40 vs 0.04) for 'Contract'. [p<0.001, eta_squared=0.1235]
+  #2 PIE (score 59.0, role: share)        x=Contract
   #3 HISTOGRAM (score 57.5, role: distribution) x=tenure
 
-Timings (s): load=0.0246, profile=0.3095, quality=0.0553, charts=0.5376,
-              kpis=0.0102, dashboard_checks=0.0001
+Timings (s): load=0.022, profile=0.305, quality=0.0548, charts=0.4615,
+              kpis=0.0052, dashboard_checks=0.0001
 ```
 
 The Telco report shows **Contract as a churn driver** with month-to-month churn

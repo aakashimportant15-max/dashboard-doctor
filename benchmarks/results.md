@@ -14,10 +14,10 @@ Cases: 31   |   Top-1 match: **100.0%**   |   Top-3 match: **100.0%**
 | weekday_orders_bar | bar | bar (92.0), box (71.0), histogram (70.0) | yes | yes |
 | binary_target_bar | bar | bar (77.69), pie (59.0), heatmap (59.0) | yes | yes |
 | rate_by_small_cat_bar | bar | bar (77.11), pie (59.0), heatmap (59.0) | yes | yes |
-| churn_by_tenure_num | bar | scatter (62.18), pie (59.0), histogram (57.5) | yes | yes |
+| churn_by_tenure_num | bar | scatter (62.18), scatter (62.18), histogram (57.5) | yes | yes |
 | med_cat_hbar | horizontal_bar | horizontal_bar (72.27), histogram (70.0), box (56.77) | yes | yes |
 | cat21_boundary_hbar | horizontal_bar | horizontal_bar (81.0), histogram (70.0) | yes | yes |
-| target_rate_hbar | horizontal_bar | horizontal_bar (73.3), heatmap (59.8), pie (59.0) | yes | yes |
+| target_rate_hbar | horizontal_bar | horizontal_bar (73.3), heatmap (59.8), heatmap (59.0) | yes | yes |
 | large_cat_topn | horizontal_bar | horizontal_bar (81.0), histogram (70.0) | yes | yes |
 | pie_rejected_9 | horizontal_bar | horizontal_bar (86.5), box (71.0), histogram (70.0) | yes | yes |
 | share_pie | pie | bar (72.04), histogram (70.0), pie (59.0) | yes | yes |
@@ -33,7 +33,7 @@ Cases: 31   |   Top-1 match: **100.0%**   |   Top-3 match: **100.0%**
 | box_plot | box | bar (80.94), histogram (70.0), pie (59.0) | yes | yes |
 | salary_by_dept_box | box | bar (88.77), histogram (70.0), box (67.77) | yes | yes |
 | id_never_axis | histogram | histogram (70.0) | yes | yes |
-| boolean_only_dataset | bar | histogram (70.0), pie (59.0) | yes | yes |
+| boolean_only_dataset | bar | histogram (70.0) | yes | yes |
 | units_revenue_scatter | scatter | bar (87.18), scatter (81.5), box (71.0) | yes | yes |
 
 ## Failures (top-1 mismatch)

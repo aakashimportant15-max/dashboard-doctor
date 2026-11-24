@@ -120,13 +120,32 @@ def test_manager_stricter_than_analyst():
         "contrast_on_white": [5.0] * 7,
         "colorblind_safe": True,
     }
-    df, meta = _df_and_meta()
+    df = pd.DataFrame(
+        {"Region": [f"R{i}" for i in range(7)] * 15, "Revenue": pd.Series(range(105), dtype=float)}
+    )
+    meta = profiler.profile(df)
     analyst_w = check_design(_mk(palette="wide"), df, meta, audience="analyst")
     manager_w = check_design(_mk(palette="wide"), df, meta, audience="manager")
     a_rules = [w["rule"] for w in analyst_w]
     m_rules = [w["rule"] for w in manager_w]
+    # 7 colors on 7 categories: within the analyst limit (7), above the manager limit (5)
     assert "max_colors" not in a_rules
     assert "max_colors" in m_rules
+
+
+def test_no_max_colors_warning_when_chart_uses_few_colors():
+    df, meta = _df_and_meta()  # 4 categories, okabe_ito palette
+    warnings = check_design(_mk(), df, meta, audience="analyst")
+    assert all(w["rule"] != "max_colors" for w in warnings)
+
+
+def test_max_colors_warning_when_chart_exceeds_limit():
+    df = pd.DataFrame(
+        {"Region": [f"R{i}" for i in range(10)] * 10, "Revenue": pd.Series(range(100), dtype=float)}
+    )
+    meta = profiler.profile(df)
+    warnings = check_design(_mk(), df, meta, audience="analyst")
+    assert any(w["rule"] == "max_colors" for w in warnings)
 
 
 def test_apply_fixes_does_not_mutate_original():

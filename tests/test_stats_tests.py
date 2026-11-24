@@ -111,3 +111,17 @@ def test_strength_labels():
     assert stats_tests.strength_label(0.35, "abs_pearson_r") == "moderate"
     assert stats_tests.strength_label(0.2, "eta_squared") == "strong"
     assert stats_tests.strength_label(0.07, "eta_squared") == "moderate"
+
+
+def test_format_p_value_below_threshold():
+    assert stats_tests.format_p_value(4.9e-201) == "p<0.001"
+    assert stats_tests.format_p_value(0.0005) == "p<0.001"
+
+
+def test_format_p_value_normal():
+    assert stats_tests.format_p_value(0.0123) == "p=0.0123"
+    assert stats_tests.format_p_value(0.5) == "p=0.5000"
+
+
+def test_format_p_value_none():
+    assert stats_tests.format_p_value(None) == "p unknown"

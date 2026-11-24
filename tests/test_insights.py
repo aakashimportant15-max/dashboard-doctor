@@ -72,7 +72,7 @@ def test_significance_present_for_gap(churn_df):
     insights = generate_insights(churn_df, meta)
     gap = next(i for i in insights if i["type"] == "Gap")
     assert gap["significance"]
-    assert "p=" in gap["significance"]
+    assert gap["significance"].startswith("p<") or gap["significance"].startswith("p=")
 
 
 def test_outlier_insight_iqr():
@@ -97,3 +97,54 @@ def test_max_insights_cap(churn_df):
     meta = profiler.profile(churn_df)
     insights = generate_insights(churn_df, meta)
     assert len(insights) <= 8
+
+
+def test_share_insight_suppressed_when_near_uniform():
+    # gender-like 50/50 split: a 50.x% share is not a story
+    df = pd.DataFrame({"Gender": ["Male", "Female"] * 100})
+    meta = profiler.profile(df)
+    insights = generate_insights(df, meta)
+    assert all(i["type"] != "Share" or i["evidence"]["column"] != "Gender" for i in insights)
+
+
+def test_share_insight_kept_when_dominant():
+    df = pd.DataFrame({"Tier": ["Free"] * 90 + ["Paid"] * 10})
+    meta = profiler.profile(df)
+    insights = generate_insights(df, meta)
+    share = next(i for i in insights if i["type"] == "Share")
+    assert share["evidence"]["share"] >= 0.6
+
+
+def test_share_insight_gap_rule_configurable():
+    from engine import settings
+
+    df = pd.DataFrame({"Cat": ["A"] * 55 + ["B"] * 45})
+    meta = profiler.profile(df)
+    # default: 55% vs 45% is a 0.10 gap < 0.15 -> suppressed
+    assert all(i["type"] != "Share" for i in generate_insights(df, meta))
+    sec = settings.get_section("insights")
+    sec["share_min_gap"] = 0.05  # lower the bar -> the insight appears
+    assert any(i["type"] == "Share" for i in generate_insights(df, meta))
+
+
+def test_chart_config_filters_insights_to_chart_columns():
+    df = pd.DataFrame(
+        {
+            "Contract": (["M2M"] * 60 + ["TwoYear"] * 40),
+            "Gender": ["Male", "Female"] * 50,
+            "Churn": (["Yes"] * 30 + ["No"] * 70),
+        }
+    )
+    meta = profiler.profile(df)
+    rec = {"x": "Contract", "y": "Churn", "chart": "bar", "agg": "rate"}
+    insights = generate_insights(df, meta, rec)
+    for i in insights:
+        cols = (
+            {i["evidence"].get("column")}
+            if isinstance(i["evidence"].get("column"), str)
+            else set(i["evidence"].get("columns", []))
+        )
+        assert cols <= {"Contract", "Churn"}, f"insight about {cols} leaked into chart"
+    # a chart of Gender must NOT receive the Contract churn-rate gap insight
+    rec_g = {"x": "Gender", "y": None, "chart": "pie", "agg": "count"}
+    assert all(i["type"] != "Gap" for i in generate_insights(df, meta, rec_g))

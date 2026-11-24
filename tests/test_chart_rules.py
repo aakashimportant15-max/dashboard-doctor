@@ -136,3 +136,20 @@ def test_config_is_chart_config_schema(clean_df):
         cfg = ChartConfig.from_dict(r["config"])
         assert cfg.chart == r["chart"]
         assert cfg.validate() == []
+
+
+def test_pie_never_for_two_categories():
+    # a 2-slice pie is strictly worse than a bar of the same two values
+    df = pd.DataFrame(
+        {"Gender": ["Male", "Female"] * 100, "Amount": np.tile([10.0, 20.0, 30.0, 40.0], 50)}
+    )
+    recs = recommend(df, _meta(df), top_n=5)
+    assert all(r["chart"] not in ("pie", "donut") for r in recs)
+
+
+def test_no_gender_pie_in_top3(churn_df):
+    recs = recommend(churn_df, _meta(churn_df), top_n=3)
+    assert not any(r["chart"] == "pie" and r["x"] == "gender" for r in recs)
+    # and on the real telco-like fixture gender is 2-valued, so no gender pie at all
+    all_recs = recommend(churn_df, _meta(churn_df), top_n=8)
+    assert not any(r["chart"] == "pie" and r["x"] == "gender" for r in all_recs)

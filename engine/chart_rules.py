@@ -327,10 +327,12 @@ def recommend(
                 stats,
             )
 
-    # share-of-total pie allowed when few categories
+    # share-of-total pie allowed when few categories (but >= pie_min_categories:
+    # a 2-slice pie is never better than a bar of the same two values)
+    pie_min = int(_cfg("pie_min_categories", 3))
     for cat in categoricals:
         n_unique = cols[cat]["unique"]
-        if n_unique <= int(_cfg("pie_max_categories", 5)) and n_unique > 1:
+        if pie_min <= n_unique <= int(_cfg("pie_max_categories", 5)):
             counts = df[cat].value_counts()
             top_share = counts.iloc[0] / counts.sum() if len(counts) else 0
             stats = {"top_share": round(float(top_share), 4)}

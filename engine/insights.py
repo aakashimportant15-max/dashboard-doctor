@@ -104,7 +104,7 @@ def _trend_insights(
             },
             min(1.0, abs(total_pct) / 50),
             (
-                f"significant trend (p={sig_test['p_value']:.4f})"
+                f"significant trend ({stats_tests.format_p_value(sig_test['p_value'])})"
                 if sig_test.get("valid") and sig_test.get("p_value", 1) < 0.05
                 else "not statistically tested"
             ),
@@ -116,30 +116,37 @@ def _trend_insights(
 def _share_insights(df: pd.DataFrame, meta: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     threshold = float(_cfg("top_share_threshold", 0.5))
+    min_gap = float(_cfg("share_min_gap", 0.15))
+    dominant_min = float(_cfg("share_dominant_min", 0.6))
     for col, info in meta["columns"].items():
         if info["type"] not in ("categorical", "boolean") or info["unique"] < 2:
             continue
         counts = df[col].value_counts()
-        if counts.empty:
+        if counts.empty or len(counts) < 2:
             continue
         top_share = float(counts.iloc[0] / counts.sum())
-        if top_share >= threshold and len(counts) > 1:
-            out.append(
-                _insight(
-                    "Share",
-                    f"'{str(counts.index[0])}' accounts for {top_share * 100:.1f}% of all "
-                    f"'{col}' values.",
-                    {
-                        "column": col,
-                        "top_value": str(counts.index[0]),
-                        "top_count": int(counts.iloc[0]),
-                        "total_count": int(counts.sum()),
-                        "share": round(top_share, 4),
-                    },
-                    top_share,
-                    None,
-                )
+        second_share = float(counts.iloc[1] / counts.sum())
+        # a near-uniform split (e.g. gender 50.8% vs 49.2%) is not a story
+        if top_share < threshold:
+            continue
+        if top_share < dominant_min and (top_share - second_share) < min_gap:
+            continue
+        out.append(
+            _insight(
+                "Share",
+                f"'{str(counts.index[0])}' accounts for {top_share * 100:.1f}% of all "
+                f"'{col}' values.",
+                {
+                    "column": col,
+                    "top_value": str(counts.index[0]),
+                    "top_count": int(counts.iloc[0]),
+                    "total_count": int(counts.sum()),
+                    "share": round(top_share, 4),
+                },
+                top_share,
+                None,
             )
+        )
     return out[:2]
 
 
@@ -177,7 +184,8 @@ def _gap_insights(
         significance = None
         if test.get("valid"):
             significance = (
-                f"p={test['p_value']:.4f}, {test['effect_name']}={test['effect_size']}"
+                f"{stats_tests.format_p_value(test['p_value'])}, "
+                f"{test['effect_name']}={test['effect_size']}"
                 if test.get("p_value") is not None
                 else None
             )
@@ -241,7 +249,7 @@ def _correlation_insights(
                         "n": corr["n"],
                     },
                     min(1.0, abs(r)),
-                    f"p={corr['pearson_p']:.4f}",
+                    stats_tests.format_p_value(corr["pearson_p"]),
                 )
             )
     return out[:2]
@@ -295,10 +303,28 @@ def _outlier_insights(
     return out[:2]
 
 
+def _insight_columns(insight: dict[str, Any]) -> set[str]:
+    """Column names an insight talks about, from its evidence."""
+    ev = insight.get("evidence", {})
+    cols: set[str] = set()
+    for key in ("column", "columns"):
+        value = ev.get(key)
+        if isinstance(value, str):
+            cols.add(value)
+        elif isinstance(value, list):
+            cols.update(v for v in value if isinstance(v, str))
+    return cols
+
+
 def generate_insights(
     df: pd.DataFrame, meta: dict[str, Any], chart_config: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
-    """Generate ranked insights. Numbers in text are all derived from `evidence`."""
+    """Generate ranked insights. Numbers in text are all derived from `evidence`.
+
+    When `chart_config` (a recommendation dict with x/y) is given, only insights
+    about that chart's own columns are returned - each chart shows only its own
+    insights, never the global list.
+    """
     target = meta.get("likely_target")
     measure = meta.get("likely_measure")
     insights: list[dict[str, Any]] = []
@@ -312,4 +338,11 @@ def generate_insights(
         logger.debug("insight generation error: %s", exc)
     max_n = int(_cfg("max_insights", 8))
     ranked = sorted(insights, key=lambda i: -i["importance"])[:max_n]
+
+    if chart_config is not None:
+        chart_cols = {c for c in (chart_config.get("x"), chart_config.get("y")) if c is not None}
+        if chart_cols:
+            ranked = [i for i in ranked if _insight_columns(i) & chart_cols]
+        else:
+            ranked = []
     return ranked

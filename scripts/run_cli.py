@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from engine import pipeline  # noqa: E402
+from engine import pipeline, stats_tests  # noqa: E402
 
 
 def _fmt_kpis(kpis: list[dict]) -> list[str]:
@@ -68,7 +68,7 @@ def print_report(report: dict) -> None:
             test = stats.get("group_test") or stats.get("correlation")
             if test and test.get("valid"):
                 print(
-                    f"     stats: p={test.get('p_value')}, "
+                    f"     stats: {stats_tests.format_p_value(test.get('p_value'))}, "
                     f"{test.get('effect_name')}={test.get('effect_size')}"
                 )
             for w in c.get("design_warnings", []):

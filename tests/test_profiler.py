@@ -159,3 +159,14 @@ def test_output_json_serializable(churn_df):
         isinstance(v, float)
         for v in [p["columns"]["MonthlyCharges"]["mean"], p["columns"]["MonthlyCharges"]["std"]]
     )
+
+
+def test_measure_prefers_clean_numeric_over_numeric_as_text():
+    df = pd.DataFrame(
+        {
+            "MonthlyCharges": [50.0, 60.0, 70.0, 80.0],
+            "TotalCharges": ["1200", "2400", "3600", "4800"],  # numeric stored as text
+        }
+    )
+    p = profile(df)
+    assert p["likely_measure"] == "MonthlyCharges"

@@ -87,3 +87,50 @@ def test_kpis_present(sales_df):
 def test_quality_score_range(clean_df):
     report = pipeline.analyze(clean_df)
     assert 0 <= report["quality"]["score"] <= 100
+
+
+def test_each_chart_shows_only_its_own_insights():
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(42)
+    n = 600
+    df = pd.DataFrame(
+        {
+            "Contract": rng.choice(["M2M", "OneYear", "TwoYear"], n, p=[0.5, 0.3, 0.2]),
+            "Gender": rng.choice(["Male", "Female"], n),
+            "Tenure": rng.integers(1, 72, n),
+            "Churn": np.where(
+                rng.binomial(1, np.where(rng.random(n) < 0.5, 0.5, 0.05)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    report = pipeline.analyze(df)
+    charts = report["charts"]
+    assert len(charts) >= 2
+    # every insight on a chart must be about that chart's own columns
+    for c in charts:
+        chart_cols = {c.get("x"), c.get("y")} - {None}
+        for i in c.get("insights", []):
+            ev = i["evidence"]
+            cols = (
+                {ev["column"]} if isinstance(ev.get("column"), str) else set(ev.get("columns", []))
+            )
+            assert cols & chart_cols, f"insight about {cols} attached to chart of {chart_cols}"
+    # charts with disjoint column sets must not share insights
+    bar = next(c for c in charts if c["chart"] == "bar")
+    others = [
+        c
+        for c in charts
+        if {c.get("x"), c.get("y")} - {None}
+        and ({c.get("x"), c.get("y")} - {None}).isdisjoint(chart_cols_of(bar))
+    ]
+    if others:
+        bar_texts = {i["text"] for i in bar.get("insights", [])}
+        for o in others:
+            o_texts = {i["text"] for i in o.get("insights", [])}
+            assert not (bar_texts & o_texts), "insights leaked across unrelated charts"
+
+
+def chart_cols_of(c):
+    return {c.get("x"), c.get("y")} - {None}
