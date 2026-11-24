@@ -49,6 +49,13 @@ pytest                       # 160 tests
 pytest --cov=engine --cov-report=term-missing
 ```
 
+
+## Render a chart (Week 2, engine side)
+
+Use the engine renderer directly (offline; inline plotly.js on export):
+
+    python -c "from engine import loader, pipeline, renderer; df,_ = loader.load_file('data/sample/telco_churn.csv'); r = pipeline.analyze('data/sample/telco_churn.csv'); renderer.render_recommendation(df, r['charts'][0]).write_html('reports/churn_by_contract.html')"
+
 ## Run the chart benchmark
 
 ```powershell

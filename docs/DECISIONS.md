@@ -158,3 +158,32 @@ general rule change recorded here.
     `TotalCharges`.
 38. Plain `pytest` (not `python -m pytest`) works now: `pythonpath = ["."]` added to
     the pytest config in `pyproject.toml`.
+
+## Week 2, Steps 0-1 (renderer, no Streamlit yet)
+
+39. The blueprint's Week-2 plan (Day 8-9 "renderer.py + config schema") is
+    interpreted as two steps: STEP 0 = engine cleanups that make charts renderable
+    from a config JSON; STEP 1 = engine/renderer.py per the blueprint skeleton.
+40. **STEP 0a - ChartConfig extensions**: new `trendline: bool` field (scatter
+    only, validated) and filter validation (scalars or lists, no nested dicts).
+    `chart_rules` now writes the trendline decision into the config itself, so the
+    renderer does not need to re-run statistics.
+41. **STEP 0b - engine/chart_data.py**: pure data shaping (filters, aggregation
+    incl. binary-target rate, sort, top-N + "Others" re-aggregated with the same
+    function, pie counts, heatmap crosstab). The input frame is never mutated;
+    invalid configs raise ValueError. Bug caught in review: the rate conversion
+    must run BEFORE to_numeric, or "Yes"/"No" columns become all-NaN.
+42. Found and fixed while wiring the renderer: the histogram config title was
+    generated as "tenure by None" (call-site argument order bug in _title); now
+    "Distribution of tenure".
+43. **STEP 1 - engine/renderer.py**: plotly express per the blueprint skeleton.
+    Bars are single-trace with per-bar colors from the first 7 palette colors
+    (design rule), pies get explicit palette colors, donut hole 0.55, the scatter
+    trendline is drawn with scipy pearsonr + numpy polyfit (abs r > 0.5) instead
+    of plotly's trendline (which needs statsmodels), heatmap uses px.imshow,
+    density uses px.density_heatmap (a 2D histogram). y_axis_zero maps to
+    rangemode="tozero" for bar/line. figure_to_html inlines plotly.js so exports
+    stay fully offline. plotly>=5.18 added to requirements.txt.
+44. Renderer tests (34 new) run figures headlessly without kaleido; the offline
+    AST scan automatically covers renderer.py (glob of engine/*.py), and a manual
+    socket-blocked render check passes on all three sample datasets.

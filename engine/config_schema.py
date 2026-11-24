@@ -24,6 +24,7 @@ class ChartConfig:
     top_n: int | None = None
     filters: dict[str, Any] = field(default_factory=dict)
     y_axis_zero: bool = True
+    trendline: bool = False
 
     CHART_TYPES = (
         "line",
@@ -57,6 +58,13 @@ class ChartConfig:
             problems.append("top_n must be >= 1")
         if self.sort not in (None, "asc", "desc"):
             problems.append(f"unknown sort '{self.sort}'")
+        for col, value in (self.filters or {}).items():
+            if not isinstance(col, str) or not col.strip():
+                problems.append("filter keys must be non-empty column names")
+            if isinstance(value, dict):
+                problems.append(f"filter for '{col}' must be a scalar value or a list")
+        if self.trendline and self.chart not in ("scatter", "density"):
+            problems.append("trendline is only valid for scatter charts")
         return problems
 
     def to_json(self) -> str:

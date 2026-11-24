@@ -377,7 +377,7 @@ def recommend(
                 x=num,
                 y=None,
                 agg="count",
-                title=_title(num, None, kind="distribution"),
+                title=_title(None, num),
             ),
         )
 
@@ -408,6 +408,7 @@ def recommend(
                     f"|r| = {abs(corr['pearson_r']):.2f} > {corr_threshold}."
                 )
                 rejected.append("plain scatter upgraded with trendline")
+                wants_trendline = True
             else:
                 reason = (
                     f"Scatter: {reason_tail}. No trendline: "
@@ -415,6 +416,7 @@ def recommend(
                 )
                 if corr.get("valid"):
                     reason += f" |r| = {abs(corr['pearson_r']):.2f}."
+                wants_trendline = False
             add(
                 chart,
                 num_a,
@@ -433,6 +435,7 @@ def recommend(
                     agg=None,
                     title=_title(num_b, num_a, kind="scatter"),
                     y_axis_zero=False,
+                    trendline=bool(wants_trendline and chart == "scatter"),
                 ),
                 stats,
             )

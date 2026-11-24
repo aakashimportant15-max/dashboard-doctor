@@ -137,7 +137,21 @@ Score = 0.5·data_fit + 0.3·readability + 0.2·insight_value (weights in rules.
 applied; the original is never mutated. Palettes: Okabe-Ito (colorblind-safe),
 Tableau-muted, viridis subset — `config/palettes.yaml` with WCAG contrast metadata.
 
-## 10. Pipeline (pipeline.py)
+## 10. Chart data shaping + renderer (chart_data.py, renderer.py - Week 2)
+
+| Rule | Default | Reason |
+|---|---|---|
+| prepare_chart_data | filters -> aggregation -> sort -> top-N + "Others" | pure function; input frame never mutated; ValueError on bad configs. |
+| rate aggregation | binary Yes/No/1/0/True/False mapped to 1/0 then mean | target-rate bars match the engine's statistics exactly. |
+| top-N + Others | top N by aggregated value; remaining rows re-aggregated as "Others" with the same function | mean/rate for "Others" must be computed from raw rows, not averaged from group means. |
+| Pie data | value counts per category, sorted desc | pies are share-of-total. |
+| Heatmap data | crosstab of x and y | counts per cell. |
+| Renderer | plotly express, render(df, cfg) -> go.Figure | blueprint skeleton; figures offline; figure_to_html inlines plotly.js. |
+| Bar colors | single trace, per-bar colors cycled from the first 7 palette colors | keeps the design "max 7 colors" rule true in the render. |
+| Scatter trendline | drawn only when config.trendline is set AND recomputed abs(r) > 0.5; scipy pearsonr + numpy polyfit | no statsmodels dependency; the flag comes from chart_rules, the renderer double-checks. |
+| y_axis_zero | rangemode="tozero" for bar/line when config flag is True | bars must encode length from zero. |
+
+## 11. Pipeline (pipeline.py)
 
 - One `analyze()` call → JSON-serializable report
   `{meta, profile, quality, charts[], kpis[], dashboard_warnings[], warnings[], timings}`.
