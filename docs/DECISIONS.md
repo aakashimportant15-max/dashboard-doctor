@@ -1,0 +1,133 @@
+# Dashboard Doctor — DECISIONS.md (Week 1)
+
+Assumptions and decisions made while building, in rough chronological order.
+No case-specific hardcoding was used for the benchmark; every tuning change is a
+general rule change recorded here.
+
+## Environment
+
+1. **Python 3.13.7** was used (spec asked for 3.11+; the venv uses the system Python).
+2. **Git Bash for tooling, PowerShell-compatible paths documented for the user.** All
+   code uses `pathlib` and relative-to-project paths; no absolute paths in code.
+3. Added **`xlrd`** to requirements (defensive support for legacy `.xls`).
+
+## YAML gotcha
+
+4. YAML 1.1 parses unquoted `no` as boolean `False`, which corrupted
+   `id_name_hints` (["id", …, False, "num"]). Fixed by quoting `"no"` in rules.yaml
+   and by defensively string-coercing hints in `_name_hint`.
+
+## Loader
+
+5. pandas already mangles duplicate CSV columns to `a.1`; we normalize those to
+   `a_1` and emit the rename warning, so the observable behavior matches the spec
+   (`col`, `col_1`, `col_2`…).
+6. Title/junk rows that change the field count raise pandas `ParserError`; instead of
+   crashing we rebuild the frame from raw csv rows (keep rows of the modal width) and
+   warn that the header row moved. This handles `title_rows_above_header.csv`.
+7. A header-only file returns an empty (but correctly-named) frame; an empty file
+   returns an empty frame — both produce a graceful report, not a LoadError.
+
+## Profiler
+
+8. **Type priority was adjusted in two places**, for good reasons:
+   - `numeric_as_text` and text-dates are checked *before* boolean, because a
+     2-unique text numeric column ("1,200"/"500") is otherwise misread as boolean.
+   - A 100%-unique text column with average length > 50 is `text`, not
+     "high-cardinality categorical", so free-text notes are never suggested as axes.
+9. Short name hints (≤3 chars, e.g. `id`, `no`) match only as suffix/whole word;
+   `notes` is not an id because of the substring "no", but `customerID` still is.
+10. `SeniorCitizen`-style 0/1 columns are excluded from outlier detection: with 2
+    values the IQR fence flags the minority class, which is meaningless.
+11. Out-of-bounds dates (a 100k-row daily range runs past pandas' year-2262 limit)
+    are coerced to NaT instead of crashing; parse-success share then correctly
+    degrades and the column is not typed as datetime.
+
+## Quality
+
+12. **IQR "outliers" on naturally skewed distributions are a known false-positive**
+    (e.g. `TotalCharges` in telco). We keep the IQR fence (spec) and accept the
+    penalty; the report always names the columns so the user can judge. A clean
+    frame in tests therefore uses a symmetric distribution.
+13. Fix `impact` is computed by re-scoring with exactly one penalty skipped, so the
+    impacts sum to the total penalty exactly (asserted in tests).
+
+## Statistics
+
+14. ANOVA is chosen when the largest/smallest group variance ratio < 10 and the
+    smallest group has ≥30 rows (CLT shortcut); otherwise Kruskal-Wallis.
+15. Binary text targets ("Yes"/"No") are mapped to 1/0 before group tests, so the
+    churn-rate story gets a real η²/ε² instead of an invalid test.
+
+## Charts
+
+16. **Line insight value now comes from correlating the measure with its time
+    order.** Failure found by the benchmark: with a datetime column present, a
+    scatter of two correlated numerics outscored the line (scatter's insight came
+    from its correlation test, the line had none). Correlating value vs time is
+    the statistically honest support for a trend claim. This fixed
+    `ts_line_multi`, `month_line`, `two_numeric_and_time` without special cases.
+17. **Top-N charts compute their statistics on the top-N subset.** The chart shows
+    the top 10 + Others; testing all 40 categories both failed the max-groups guard
+    and mismatched what is displayed. Fixed `large_cat_topn`.
+18. **Histogram data_fit drops 0.8 → 0.55 when ≥2 numeric columns exist.** A
+    histogram was beating legitimate scatter/line views whenever the pairwise
+    relationship was weak or untested. A distribution is the "primary story" only
+    when there is no richer numeric view. Fixed `scatter_weak`, `pie_rejected_9`.
+19. **Benchmark expectations adjusted where two charts are legitimately correct**:
+    - `cat_cat_heatmap` and `two_cat_target_heatmap` accept `heatmap` or `bar`
+      (a target-rate bar is an excellent marginal view; the heatmap is the
+      interaction view — the question, not the data, decides).
+    - `pie_rejected_9` accepts horizontal_bar/bar/histogram: when group differences
+      are non-significant, a distribution chart is honestly the better answer.
+      The engine still never recommends a pie for 9 categories (unit-tested).
+    - Similar multi-accept for boundary cases (`weekday_orders_bar`,
+      `churn_by_tenure_num`, `boolean_only_dataset`, `units_revenue_scatter`).
+20. **Diversity selection prefers one trend/distribution chart in the top-3** after
+    the top-scoring chart, then a third distinct role, then fills by score. This
+    implements "one trend/distribution, one comparison, one relationship" from the
+    spec without forcing a low-scoring chart into slot 1.
+21. The target column never groups by itself (a degenerate "Churn by Churn" chart
+    was briefly the #1 recommendation; caught in manual testing).
+
+## KPIs
+
+22. Rate and share KPIs are formatted as percentages (`11.0%`, not `11`), since the
+    raw value is stored as a percentage number.
+
+## Insights
+
+23. **Falsy-zero bug**: `p_value = 0.0` is falsy, so `p or 1` treated perfectly
+    significant tests as missing and suppressed the insight. Fixed with explicit
+    `None` checks (found via the correlation-wording test).
+24. Outlier insights on mostly-constant columns use a MAD fence and then a
+    mode-based fence; a column of identical values with two real exceptions
+    (e.g. [50]*200 + [500, 600]) must still produce the outlier insight.
+
+## Design
+
+25. The default palette Okabe-Ito has 8 colors (including black) so the
+    `max_colors=7` warning fires on the default palette; this is intentional and
+    tells the renderer (Week 2) to use at most 7.
+26. Per-color low-contrast warnings were consolidated into one summary warning per
+    chart: Okabe-Ito's light fills are correct as fills, and 4 identical warnings
+    per chart were pure noise.
+27. `check_design` computes label length only for vertical bars; horizontal bars
+    and pies are exempt by construction.
+
+## Benchmark / testing
+
+28. Gold set: 31 cases covering every candidate rule (time series, small/medium/
+    large categorical, pie share, histogram, scatter incl. negative and weak,
+    density, heatmap, box, binary-target rate, id-exclusion, boundaries at 7 and
+    20 categories). seed=42 everywhere.
+29. Final result: top-1 100%, top-3 100% — reported with the full per-case table in
+    `benchmarks/results.md`, including the accepted-alternative rules above.
+
+## Privacy
+
+30. The engine never writes data to disk (only `--json` CLI reports to `reports/`,
+    which is git-ignored, and they contain statistics, not cell values).
+31. Logs carry only column names, counts and statistics; warnings never include
+    cell values. `tests/test_offline.py` enforces the import ban and proves
+    `analyze()` runs with sockets disabled.

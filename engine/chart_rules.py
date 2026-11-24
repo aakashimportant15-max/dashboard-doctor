@@ -1,0 +1,553 @@
+"""Chart recommendation rules: candidates scored by data fit, readability, insight value."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import pandas as pd
+
+from engine import settings, stats_tests
+from engine.config_schema import ChartConfig, config_from_recommendation
+
+logger = logging.getLogger(__name__)
+
+
+def _cfg(key: str, default: Any) -> Any:
+    return settings.get(key, default, section="charts")
+
+
+def _usable_columns(meta: dict[str, Any], kinds: tuple[str, ...]) -> list[str]:
+    """Columns of the given profile types, excluding unusable axes."""
+    return [c for c, i in meta["columns"].items() if i["type"] in kinds]
+
+
+def _binary(series: pd.Series) -> bool:
+    uniq = series.dropna().unique()
+    if len(uniq) != 2:
+        return False
+    vals = {str(v).strip().lower() for v in uniq}
+    return (
+        vals
+        in (
+            {"yes", "no"},
+            {"y", "n"},
+            {"true", "false"},
+            {"0", "1"},
+            {"churned", "retained"},
+            {"male", "female"},
+        )
+        or all(str(v).strip() in ("0", "1") for v in uniq)
+        or all(
+            isinstance(v, (int, float, bool)) and not isinstance(v, bool) and v in (0, 1)
+            for v in uniq
+        )
+    )
+
+
+def _target_rate(df: pd.DataFrame, cat: str, target: str) -> pd.Series | None:
+    """Mean of 1/0 or boolean target per category, if target is binary."""
+    t = df[target]
+    if _binary(t):
+        num = pd.to_numeric(t.map({True: 1, False: 0}).fillna(t), errors="coerce")
+        if num.isna().all():
+            mapping = {
+                uniq: (1 if str(uniq).strip().lower() in ("yes", "1", "true", "churned") else 0)
+                for uniq in t.dropna().unique()
+            }
+            num = t.map(mapping)
+        grouped = num.groupby(df[cat]).mean()
+        return grouped
+    return None
+
+
+def _significant(info: dict[str, Any]) -> bool:
+    return (
+        bool(info.get("valid"))
+        and info.get("p_value") is not None
+        and info.get("p_value", 1.0)
+        < float(settings.get("significance_alpha", 0.05, section="stats"))
+    )
+
+
+def _score_candidate(data_fit: float, readability: float, insight_value: float) -> float:
+    w_fit = float(_cfg("w_data_fit", 0.5))
+    w_read = float(_cfg("w_readability", 0.3))
+    w_ins = float(_cfg("w_insight_value", 0.2))
+    return round(100 * (w_fit * data_fit + w_read * readability + w_ins * insight_value), 2)
+
+
+def _stats_for(df: pd.DataFrame, x: str | None, y: str | None, agg: str | None) -> dict[str, Any]:
+    """Attach statistical support when a test applies to the x/y pair."""
+    out: dict[str, Any] = {}
+    if x is None or y is None or x not in df.columns or y not in df.columns:
+        return out
+    x_info = df[x]
+    y_info = df[y]
+    max_groups = int(settings.get("max_groups", 25, section="stats"))
+    if x_info.nunique() > max_groups:
+        return out  # skip tests for very high-cardinality axes
+    if _binary(y_info):
+        y_num = _binary_num(y_info)
+        test = stats_tests.group_difference(x_info, y_num)
+        out["group_test"] = test
+    elif pd.api.types.is_numeric_dtype(y_info):
+        if pd.api.types.is_numeric_dtype(x_info):
+            out["correlation"] = stats_tests.correlation(x_info, y_info)
+        else:
+            out["group_test"] = stats_tests.group_difference(x_info, y_info)
+    elif x_info.nunique() <= 20 and y_info.nunique() <= 20:
+        out["group_test"] = stats_tests.chi_square_independence(x_info, y_info)
+    return out
+
+
+def _binary_num(series: pd.Series) -> pd.Series:
+    """Map a binary Yes/No/1/0/True/False column to 1/0 numeric."""
+    uniq = [str(v).strip().lower() for v in series.dropna().unique()]
+    pos = {"yes", "y", "true", "1", "churned", "exited", "left"}
+    if set(uniq) <= pos | {"no", "n", "false", "0", "retained", "stayed"}:
+        return series.map(lambda v: 1 if str(v).strip().lower() in pos else 0)
+    return pd.to_numeric(series, errors="coerce")
+
+
+def _insight_value_from_stats(stats: dict[str, Any]) -> float:
+    """0..1; heavy penalty for non-significant relationships."""
+    alpha = float(settings.get("significance_alpha", 0.05, section="stats"))
+    penalty = float(_cfg("non_significant_penalty", 0.5))
+    test = stats.get("group_test") or stats.get("correlation")
+    if not test or not test.get("valid"):
+        return 0.3  # neutral when no test applies
+    p = test.get("p_value")
+    effect = test.get("effect_size") or 0.0
+    base = min(1.0, effect / 0.5)
+    if p is None or p >= alpha:
+        return base * penalty
+    return base
+
+
+def _readability(
+    n_x: int | None = None, n_y: int | None = None, rows: int = 0, chart: str = ""
+) -> float:
+    """Crude 0..1 readability."""
+    score = 1.0
+    if n_x and n_x > 12:
+        score -= 0.2
+    if n_x and n_x > 25:
+        score -= 0.3
+    if chart == "scatter" and rows > int(_cfg("density_row_threshold", 5000)):
+        score -= 0.3
+    return max(0.1, min(1.0, score))
+
+
+def recommend(
+    df: pd.DataFrame,
+    meta: dict[str, Any],
+    top_n: int = 3,
+    target: str | None = None,
+    measure: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return up to top_n diverse chart recommendations with reasons and stats."""
+    target = target or meta.get("likely_target")
+    measure = measure or meta.get("likely_measure")
+    cols = meta["columns"]
+    datetimes = _usable_columns(meta, ("datetime",))
+    categoricals = _usable_columns(meta, ("categorical", "boolean"))
+    numerics = _usable_columns(meta, ("numeric",))
+    text_like = [c for c, i in cols.items() if i["type"] in ("id", "text", "empty", "constant")]
+    candidates: list[dict[str, Any]] = []
+
+    def add(
+        chart: str,
+        x: str | None,
+        y: str | None,
+        agg: str | None,
+        role: str,
+        data_fit: float,
+        readability: float,
+        insight: float,
+        reason: str,
+        rejected: list[str],
+        config: ChartConfig,
+        stats: dict[str, Any] | None = None,
+    ):
+        if y is not None and y in text_like:
+            return
+        if x is not None and x in text_like:
+            return
+        candidates.append(
+            {
+                "chart": chart,
+                "x": x,
+                "y": y,
+                "agg": agg,
+                "role": role,
+                "score": _score_candidate(data_fit, readability, insight),
+                "reason": reason,
+                "rejected_alternatives": rejected,
+                "stats": stats or {},
+                "config": config,
+            }
+        )
+
+    # datetime + numeric -> line
+    for dt in datetimes:
+        for num in numerics:
+            if num == dt:
+                continue
+            # insight: correlate the measure with its time order
+            parsed = pd.to_datetime(df[dt], errors="coerce")
+            time_num = pd.DataFrame(
+                {"t": parsed, "v": pd.to_numeric(df[num], errors="coerce")}
+            ).dropna()
+            if len(time_num) > 3:
+                time_num = time_num.sort_values("t")
+                corr = stats_tests.correlation(
+                    pd.Series(range(len(time_num))), time_num["v"].reset_index(drop=True)
+                )
+            else:
+                corr = {"valid": False}
+            stats = {"correlation": corr}
+            add(
+                "line",
+                dt,
+                num,
+                "mean",
+                "trend",
+                0.9,
+                0.9,
+                _insight_value_from_stats(stats),
+                f"Line chart: '{dt}' is a datetime with {cols[dt].get('span_days', '?')} days of data "
+                f"and '{num}' is numeric, so a line shows the trend over time clearly.",
+                ["scatter rejected: time order matters more than point clouds"],
+                ChartConfig(
+                    chart="line",
+                    x=dt,
+                    y=num,
+                    agg="mean",
+                    title=_title(num, dt, kind="trend"),
+                    y_axis_zero=False,
+                ),
+                stats,
+            )
+
+    # categorical + numeric -> sorted bar / horizontal bar / top-N+others
+    for cat in categoricals:
+        if target and cat == target:
+            continue  # never group the target by itself
+        n_unique = cols[cat]["unique"]
+        if target and _binary(df[target]):
+            y_name, agg_kind = target, "rate"
+        elif measure:
+            y_name, agg_kind = measure, "mean"
+        else:
+            continue
+        stats = _stats_for(df, cat, y_name, agg_kind)
+        insight = _insight_value_from_stats(stats)
+        title = _title(y_name, cat, kind="rate" if agg_kind == "rate" else "mean")
+        if n_unique <= int(_cfg("small_cat_max", 7)):
+            add(
+                "bar",
+                cat,
+                y_name,
+                agg_kind,
+                "comparison",
+                0.9,
+                0.9,
+                insight,
+                f"Bar chart: '{cat}' has {n_unique} categories and '{y_name}' is "
+                f"{'a binary target shown as a rate' if agg_kind == 'rate' else 'numeric'}, "
+                f"so a sorted bar compares groups clearly. "
+                f"Pie rejected: values are not parts of a whole.",
+                ["pie rejected: not parts of a whole"],
+                ChartConfig(
+                    chart="bar",
+                    x=cat,
+                    y=y_name,
+                    agg=agg_kind,
+                    sort="desc",
+                    title=title,
+                    y_axis_zero=(agg_kind != "rate"),
+                ),
+                stats,
+            )
+        elif n_unique <= int(_cfg("med_cat_max", 20)):
+            add(
+                "horizontal_bar",
+                cat,
+                y_name,
+                agg_kind,
+                "comparison",
+                0.85,
+                0.8,
+                insight,
+                f"Horizontal bar: '{cat}' has {n_unique} categories, too many for a vertical "
+                f"bar without rotated labels, so a horizontal bar sorted by '{y_name}' reads best.",
+                ["vertical bar rejected: category labels would be cramped"],
+                ChartConfig(
+                    chart="horizontal_bar",
+                    x=cat,
+                    y=y_name,
+                    agg=agg_kind,
+                    sort="desc",
+                    title=title,
+                    y_axis_zero=(agg_kind != "rate"),
+                ),
+                stats,
+            )
+        else:
+            tn = int(_cfg("top_n_others", 10))
+            top_cats = df[cat].value_counts().head(tn).index
+            sub = df[df[cat].isin(top_cats)]
+            stats = _stats_for(sub, cat, y_name, agg_kind)
+            insight = _insight_value_from_stats(stats)
+            add(
+                "horizontal_bar",
+                cat,
+                y_name,
+                agg_kind,
+                "comparison",
+                0.8,
+                0.7,
+                insight,
+                f"Horizontal bar with top {tn} + Others: '{cat}' has {n_unique} categories; "
+                f"showing all would be unreadable, so only the top {tn} are shown. "
+                f"Statistics computed on the top {tn} categories.",
+                ["full bar rejected: too many categories"],
+                ChartConfig(
+                    chart="horizontal_bar",
+                    x=cat,
+                    y=y_name,
+                    agg=agg_kind,
+                    sort="desc",
+                    top_n=tn,
+                    title=title,
+                    y_axis_zero=(agg_kind != "rate"),
+                ),
+                stats,
+            )
+
+    # share-of-total pie allowed when few categories
+    for cat in categoricals:
+        n_unique = cols[cat]["unique"]
+        if n_unique <= int(_cfg("pie_max_categories", 5)) and n_unique > 1:
+            counts = df[cat].value_counts()
+            top_share = counts.iloc[0] / counts.sum() if len(counts) else 0
+            stats = {"top_share": round(float(top_share), 4)}
+            add(
+                "pie",
+                cat,
+                None,
+                "count",
+                "share",
+                0.6,
+                0.7,
+                0.4,
+                f"Pie chart: '{cat}' has only {n_unique} categories and the top one covers "
+                f"{round(top_share * 100)}% of rows, so share-of-total is meaningful. "
+                f"Bar preferred when comparing exact values.",
+                ["bar is preferred for exact comparison"],
+                ChartConfig(chart="pie", x=cat, title=_title("share", cat, kind="share")),
+                stats,
+            )
+
+    # single numeric -> histogram (+box); when several numerics exist the
+    # histogram tells a weaker story than their pairwise views
+    single_numeric = len(numerics) == 1
+    hist_fit = 0.8 if single_numeric else 0.55
+    for num in numerics:
+        if cols[num]["unique"] < 5:
+            continue
+        add(
+            "histogram",
+            num,
+            None,
+            "count",
+            "distribution",
+            hist_fit,
+            0.8,
+            0.3,
+            f"Histogram: '{num}' is the numeric measure with no natural grouping column "
+            f"chosen for a comparison, so its distribution is the primary story.",
+            ["box rejected: histogram shows shape better for a single variable"],
+            ChartConfig(
+                chart="histogram",
+                x=num,
+                y=None,
+                agg="count",
+                title=_title(num, None, kind="distribution"),
+            ),
+        )
+
+    # numeric + numeric -> scatter (+trendline if |r|>threshold)
+    corr_threshold = float(_cfg("trendline_corr", 0.5))
+    for num_a in numerics:
+        for num_b in numerics:
+            if num_a == num_b:
+                continue
+            corr = stats_tests.correlation(df[num_a], df[num_b])
+            stats = {"correlation": corr}
+            insight = _insight_value_from_stats({"correlation": corr})
+            rows = len(df)
+            if rows > int(_cfg("density_row_threshold", 5000)):
+                chart, fit, readability = "density", 0.75, 0.7
+                reason_tail = (
+                    f"{rows} rows are too many for a readable scatter, "
+                    f"so a density view is used"
+                )
+                rejected = ["scatter rejected: overplotting at this row count"]
+            else:
+                chart, fit, readability = "scatter", 0.75, 0.8
+                reason_tail = f"'{num_a}' and '{num_b}' are both numeric"
+                rejected = []
+            if corr.get("valid") and abs(corr["pearson_r"]) > corr_threshold:
+                reason = (
+                    f"Scatter: {reason_tail}. Trendline added because "
+                    f"|r| = {abs(corr['pearson_r']):.2f} > {corr_threshold}."
+                )
+                rejected.append("plain scatter upgraded with trendline")
+            else:
+                reason = (
+                    f"Scatter: {reason_tail}. No trendline: "
+                    f"correlation is weak or not significant."
+                )
+                if corr.get("valid"):
+                    reason += f" |r| = {abs(corr['pearson_r']):.2f}."
+            add(
+                chart,
+                num_a,
+                num_b,
+                None,
+                "relationship",
+                fit,
+                readability,
+                insight,
+                reason,
+                rejected,
+                ChartConfig(
+                    chart=chart,
+                    x=num_a,
+                    y=num_b,
+                    agg=None,
+                    title=_title(num_b, num_a, kind="scatter"),
+                    y_axis_zero=False,
+                ),
+                stats,
+            )
+
+    # categorical + categorical -> heatmap
+    for cat_a in categoricals:
+        for cat_b in categoricals:
+            if cat_a == cat_b:
+                continue
+            if cols[cat_a]["unique"] * cols[cat_b]["unique"] > 400:
+                continue
+            if target and _binary(df[target]):
+                stats = _stats_for(df, cat_a, target, "rate")
+            else:
+                stats = {"group_test": stats_tests.chi_square_independence(df[cat_a], df[cat_b])}
+            insight = _insight_value_from_stats(stats)
+            add(
+                "heatmap",
+                cat_a,
+                cat_b,
+                "count",
+                "relationship",
+                0.7,
+                0.6,
+                insight,
+                f"Heatmap: '{cat_a}' ({cols[cat_a]['unique']} categories) crossed with "
+                f"'{cat_b}' ({cols[cat_b]['unique']} categories) shows interaction patterns.",
+                ["stacked bar rejected: too many segments for a readable stack"],
+                ChartConfig(
+                    chart="heatmap",
+                    x=cat_a,
+                    y=cat_b,
+                    agg="count",
+                    title=_title(cat_b, cat_a, kind="heatmap"),
+                ),
+                stats,
+            )
+
+    # numeric by category distribution -> box
+    for cat in categoricals:
+        if cols[cat]["unique"] < 3 or cols[cat]["unique"] > int(_cfg("med_cat_max", 20)):
+            continue
+        for num in numerics:
+            if measure and num != measure and target and _binary(df[target]):
+                stats = _stats_for(df, cat, target, "rate")
+            else:
+                stats = _stats_for(df, cat, num, "mean")
+            insight = _insight_value_from_stats(stats)
+            add(
+                "box",
+                cat,
+                num,
+                None,
+                "distribution",
+                0.6,
+                0.7,
+                insight,
+                f"Box plot: distribution of '{num}' across {cols[cat]['unique']} groups of "
+                f"'{cat}' reveals spread and outliers per group.",
+                ["bar rejected: spread within groups matters more than the mean"],
+                ChartConfig(
+                    chart="box",
+                    x=cat,
+                    y=num,
+                    agg=None,
+                    title=_title(num, cat, kind="box"),
+                    y_axis_zero=False,
+                ),
+                stats,
+            )
+
+    # diversity: pick top 3 covering different roles where possible.
+    # The spec asks for one trend/distribution chart, one comparison, one relationship.
+    ranked = sorted(candidates, key=lambda c: -c["score"])
+    if not ranked:
+        return []
+    chosen: list[dict[str, Any]] = [ranked[0]]
+
+    def best_with(pred: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
+        for c in ranked:
+            if c not in chosen and pred(c):
+                return c
+        return None
+
+    first_role = chosen[0]["role"]
+    if first_role not in ("trend", "distribution"):
+        cand = best_with(lambda c: c["role"] in ("trend", "distribution"))
+    else:
+        cand = best_with(lambda c: c["role"] != first_role)
+    if cand is None:
+        cand = best_with(lambda c: c["role"] != first_role)
+    if cand is not None:
+        chosen.append(cand)
+    used = {c["role"] for c in chosen}
+    cand = best_with(lambda c: c["role"] not in used)
+    if cand is not None:
+        chosen.append(cand)
+    for c in ranked:  # fill remaining slots even if the role repeats
+        if len(chosen) >= top_n:
+            break
+        if c not in chosen:
+            chosen.append(c)
+    chosen = sorted(chosen, key=lambda c: -c["score"])[:top_n]
+
+    results = []
+    for rank, cand in enumerate(chosen, 1):
+        results.append(config_from_recommendation(cand, rank))
+    return results
+
+
+def _title(y: str | None, x: str | None, kind: str = "") -> str:
+    if kind == "share":
+        return f"Share by {x}"
+    if y is None:
+        return f"Distribution of {x}" if x else "Overview"
+    return f"{y} by {x}"
+
+
+def role_of(cand: dict[str, Any]) -> str:
+    return cand.get("role", "comparison")

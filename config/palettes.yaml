@@ -1,0 +1,21 @@
+# Palettes with WCAG contrast metadata against white and dark backgrounds.
+# Contrast ratio computed for pure text rendering (best case for the palette color).
+palettes:
+  okabe_ito:
+    description: Okabe-Ito colorblind-safe qualitative palette
+    colorblind_safe: true
+    colors: ["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"]
+    contrast_on_white: [2.05, 2.49, 2.83, 1.66, 5.23, 3.19, 3.72, 21.0]
+    contrast_on_dark: [9.9, 10.1, 9.0, 15.9, 4.5, 6.9, 6.0, 1.0]
+  tableau_muted:
+    description: Tableau 10 muted-style palette (colorblind-reduced risk)
+    colorblind_safe: false
+    colors: ["#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F", "#EDC948", "#B07AA1", "#9C755F", "#BAB0AC"]
+    contrast_on_white: [4.47, 2.75, 3.31, 3.63, 3.57, 1.87, 3.66, 3.28, 2.06]
+    contrast_on_dark: [4.7, 7.6, 6.4, 6.0, 6.2, 13.4, 6.1, 6.9, 12.2]
+  viridis_subset:
+    description: Viridis sequential subset (colorblind-safe, sequential data)
+    colorblind_safe: true
+    colors: ["#440154", "#31688E", "#35B779", "#FDE725"]
+    contrast_on_white: [11.1, 5.2, 2.8, 1.7]
+    contrast_on_dark: [1.0, 4.4, 10.0, 16.6]

@@ -1,0 +1,150 @@
+# Dashboard Doctor — RULES.md
+
+Every rule, threshold and weight the engine uses. All values live in `config/rules.yaml`
+and are loaded once via `engine/settings.py`; every key has a code-level default so a
+missing key never crashes. Numbers below show the shipped defaults.
+
+## 1. Loading (loader.py)
+
+| Rule | Default | Reason |
+|---|---|---|
+| Encoding fallback order | utf-8 → utf-8-sig → latin-1 | utf-8 covers most files; utf-8-sig handles Excel BOMs; latin-1 never fails (byte→char 1:1) and is warned about. |
+| Max rows before sampling | 500 000 | keeps profiling interactive; deterministic sample (seed 42) so the same file always gives the same report. |
+| Header detection | first of the top 10 rows with ≥60% non-null string cells, ≥80% of them non-numeric | skips junk/title rows exported by BI tools; a warning names the moved row. |
+| Ragged CSV recovery | keep rows of the modal cell count | title rows usually have fewer cells than the real header; a warning is emitted. |
+| Duplicate columns | renamed `col`, `col_1`, `col_2`… with a warning | pandas pre-mangles `a.1`; we normalize to `a_1`. |
+| Fully-empty rows/cols | dropped, with a warning | common in Excel exports; empty columns carry no signal. |
+| LoadError | only for missing files, unknown extensions, unreadable Excel | bad data inside a readable file must produce warnings, not crashes. |
+
+## 2. Cleaning (cleaning.py)
+
+| Rule | Default | Reason |
+|---|---|---|
+| Numeric text accepted | `1,200`, `$500`, `Rs 1,200`, `INR 900`, `45%`, ` 45 `, `(300)`→ −300, `-42` | the most common real-world number formats; stats report converted/unparsed/blank counts. |
+| Blanks treated as missing | `""`, `na`, `n/a`, `nan`, `null`, `-`, `none` | standard missing markers. |
+| Date parsing | sniff 13 common formats on a 10-value probe, then apply only the matching formats; flexible fallback only if a 20-value probe parses ≥30% | keeps parsing fast (100k rows < 2 s) and avoids misreading plain numbers. |
+| Plain numbers are never dates | integer-looking strings are excluded from date parsing | prevents epoch-style misinterpretation. |
+| Out-of-bounds timestamps | coerced to NaT (pandas ns range) | dates beyond year 2262 must not crash profiling. |
+
+## 3. Profiling (profiler.py)
+
+Type priority: **empty → constant → numeric-as-text (≥90% of text parses numeric) →
+text-dates (parse success >90%) → boolean (2 unique) → id (unique ratio ≥98% + name hint/PII semantic)
+→ numeric → categorical (unique ≤20 or ratio <5%) → text (avg length >50) → categorical (fallback).**
+
+| Rule | Default | Reason |
+|---|---|---|
+| `constant_unique_threshold` | 1 | a column with one value carries no split signal. |
+| `boolean_unique_threshold` | 2 | checked *after* numeric-as-text so `"1,200"/"500"` is not misread as boolean. |
+| `id_unique_ratio` | 0.98 | ids are (nearly) unique per row; never used as chart axes. |
+| `categorical_max_unique` / `categorical_ratio` | 20 / 5% | the usual elbow for "this is a category, not a label". |
+| `text_avg_length_threshold` | 50 | long free text is neither a category nor an axis. |
+| Name hints (tiebreakers, never overrides) | date/time/dt…, id/key/code…, amount/price/revenue/charges…, pct/percent/rate… | hints only break ties; a column is never a datetime just because it is called "date". Hints ≤3 chars match only as suffix/whole word (`customerID`→id, `notes`→not "no"). |
+| Semantic types | email, url, phone, pincode, national-id-like, percent, currency, gender, city-like | regex-based, fully offline; date-like strings are excluded from the phone pattern. |
+| PII flag | columns with email/phone/national-id semantics add a report warning | values are never printed, logged or stored. |
+| Missing-pattern check | flag when ≥20% of a column's missing values sit in one category of another low-cardinality column AND that category's missing rate exceeds the overall rate | distinguishes "structural" missingness (e.g. free tier has no score) from random. |
+| Outlier rule | IQR fence (1.5×IQR); MAD fallback (3×MAD) when IQR=0; skipped for 0/1 columns | IQR is the standard robust fence; 0/1 columns have no meaningful outliers. |
+| Binary target detection | 2-unique boolean/categorical column whose name matches churn/attrition/target/… hints (any 2-unique column as fallback) | drives rate-based charts and KPIs. |
+| Main measure detection | numeric column whose name matches amount/price/revenue/sales… hints (largest cardinality wins) | drives KPIs and bar/line y-axes; both are overridable via CLI. |
+
+## 4. Quality scoring (quality.py)
+
+Score = 100 − Σ(penalties), clamped to [0, 100]. Each penalty family has a cap:
+
+| Penalty family | Cap | Formula | Reason |
+|---|---|---|---|
+| Missing values | 30 | avg weighted missing% × 1.5 | missingness is the biggest practical problem, hence the biggest cap. |
+| Duplicate rows | 15 | duplicate share × 100 | duplicated rows distort every aggregate. |
+| Wrong dtype | 15 | 5 per numeric-as-text column | text numbers silently break sorting/aggregation. |
+| Inconsistent text | 20 | 5 per affected column | case/whitespace variants split categories invisibly. |
+| Outliers | 10 | outlier share × 100 (weighted) | outliers skew means; important columns (target/measure) count 2×. |
+| Constant columns | 10 | 5 per constant column | they waste space and can mislead. |
+| Business logic | 10 | 5 per violated rule | negative ages, future dates, end-before-start are hard errors. |
+
+- **Important columns** (detected target and main measure) are weighted ×2 in the
+  missing and outlier penalties.
+- **Inconsistent text detection**: case/whitespace variants plus `difflib.SequenceMatcher`
+  fuzzy matches (ratio ≥ 0.85), only for columns with ≤50 unique values (speed guard).
+- **Fixes**: each fix names exact columns and carries `impact` = the score gain if that
+  single issue were removed (re-scoring with that penalty skipped). Impacts therefore
+  sum exactly to the total penalty. Clean data must score ≥ 95.
+
+## 5. Statistics (stats_tests.py)
+
+| Rule | Default | Reason |
+|---|---|---|
+| Significance alpha | 0.05 | the standard convention. |
+| χ² independence | needs ≥5 paired rows, ≥2×2 table, ≤25 categories, ≤20% expected cells <5 | guards the approximation; Cramér's V for effect size. |
+| Group difference | ANOVA when variance ratio <10 and smallest group ≥30, else Kruskal-Wallis | ANOVA only when its assumptions are plausible; effect sizes η² / ε². |
+| Correlation | Pearson + Spearman with p-values | Spearman catches monotonic non-linear links. |
+| Degenerate inputs | return `{"valid": False, "reason": ...}` | never raise on constant columns, tiny groups, NaNs. |
+| Effect labels | negligible/weak/moderate/strong from configured thresholds (Cramér: .10/.30/.50, η²: .01/.06/.14, r: .10/.30/.50) | consistent, cautious wording everywhere. |
+
+## 6. Chart rules (chart_rules.py)
+
+Score = 0.5·data_fit + 0.3·readability + 0.2·insight_value (weights in rules.yaml).
+
+| Rule | Default | Reason |
+|---|---|---|
+| datetime + numeric | line (data_fit 0.9, role trend) | time order is the story. |
+| categorical ≤7 + numeric/target-rate | sorted vertical bar (0.9, comparison) | few bars compare cleanly; pie rejected (not parts of a whole). |
+| categorical 8–20 | horizontal bar sorted desc (0.85) | vertical labels would be cramped. |
+| categorical >20 | horizontal bar top-10 + Others (0.8); stats computed on the top-10 subset | readable, and the statistics match what is displayed. |
+| share-of-total ≤5 categories | pie allowed (0.6, role share), bar preferred | pie only when few slices. |
+| single numeric | histogram (0.8 distribution) | the distribution is the story; with ≥2 numeric columns the histogram drops to 0.55 fit (pairwise views exist). |
+| numeric + numeric | scatter (0.75, relationship); density view above `density_row_threshold` = 5 000 rows; trendline only when \|r\| > 0.5 | avoids overplotting; trendline only when it is statistically justified. |
+| categorical + categorical | heatmap (0.7, relationship) when the cross ≤400 cells | interaction patterns. |
+| numeric by category (3–20 groups) | box plot (0.6, distribution) | spread within groups matters. |
+| Axis exclusions | id/text/empty/constant columns are never x or y; the target never groups itself | garbage axes and degenerate charts are silently rejected as candidates. |
+| Binary target | grouped as a RATE (mean of 1/0), e.g. churn rate by Contract | rates are comparable across group sizes. |
+| Insight value | min(1, effect/0.5) from the paired test; ×0.5 penalty when p ≥ 0.05; neutral 0.3 when no test applies | non-significant relationships cannot headline a chart. |
+| Diversity | top-3 covers different roles; after the top chart, a trend/distribution chart is preferred, then a new role, then by score | the spec asks for one trend/distribution, one comparison, one relationship, never 3 near-identical charts. |
+| Reasons | full sentences naming columns, counts, and why alternatives were rejected | every suggestion must be explainable. |
+
+## 7. KPIs (kpi.py)
+
+- Max 4 cards (`kpi.max_kpis`). Candidates: total, average, binary-target rate,
+  top category share, growth first-vs-last month (+ period-over-period comparison, trend
+  up/down/flat) — growth and rate only with ≥30 rows, growth only when a datetime exists.
+- ID columns are never used. A user-supplied `measure` overrides the detected one.
+- Rate and share KPIs are formatted as percentages.
+
+## 8. Insights (insights.py)
+
+- Types: Trend, Share, Gap ("3.6x higher"), Outlier (IQR), Correlation, Share.
+- Suppressed below `insights.min_rows` = 30 rows; gaps/correlations suppressed when
+  p ≥ 0.05; ranked by importance (effect size + significance), capped at 8.
+- Every number in the text is computed from the `evidence` dict (tests assert this).
+- Correlation wording is always "is associated with", never "causes".
+- Outlier fallback for mostly-constant columns: MAD, then mode-based fence.
+
+## 9. Design rules (design_rules.py)
+
+| Rule | Threshold | Auto-fixable |
+|---|---|---|
+| Max colors | 7 (analyst) / 5 (manager) | no |
+| Pie slices | >5 → flag, suggest bar | no |
+| Unsorted bar | flag, sort desc | yes |
+| Long labels | >15 chars → horizontal bar | yes |
+| Missing title / axis labels | generated text (`"<y> by <x>"`) | yes |
+| Red-green-only palette | colorblind warning → okabe_ito | no |
+| Bar y-axis | must start at 0 (except rate charts) | yes |
+| Low contrast | WCAG ratio <3.0 vs white, one consolidated warning per palette | no |
+| Audience | "manager" is stricter (5 colors, 8 labels) | — |
+| Dashboard level | >8 charts; duplicate charts; no overview (line/bar) chart | — |
+
+`apply_fixes(config, warnings)` returns a NEW ChartConfig with every auto-fixable fix
+applied; the original is never mutated. Palettes: Okabe-Ito (colorblind-safe),
+Tableau-muted, viridis subset — `config/palettes.yaml` with WCAG contrast metadata.
+
+## 10. Pipeline (pipeline.py)
+
+- One `analyze()` call → JSON-serializable report
+  `{meta, profile, quality, charts[], kpis[], dashboard_warnings[], warnings[], timings}`.
+- Every stage is wrapped: on failure the report carries `Stage '<name>' failed (<ErrorType>)`
+  and the remaining stages still run. **No data values are ever logged** — only column
+  names, counts and statistics.
+- In-memory cache keyed by (data fingerprint + arguments), size 16; no disk cache;
+  `clear_cache()` for tests.
+- 100% offline: the import scanner (`tests/test_offline.py`) forbids network modules in
+  `engine/` and `scripts/`, and `analyze()` runs with `socket.socket` monkeypatched to raise.

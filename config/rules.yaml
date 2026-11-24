@@ -1,0 +1,91 @@
+# Dashboard Doctor - all thresholds and weights live here.
+# settings.py loads this once; every key has a code-level default if missing.
+
+loader:
+  max_rows: 500000          # above this, deterministically sample down
+  sample_seed: 42
+  header_min_nonnull_ratio: 0.6   # row must have >= this share of non-null string cells to be the header
+  header_max_candidates: 10       # look at most this many top rows for the real header
+  date_parse_success_threshold: 0.90  # share of non-null values that must parse as dates
+  text_avg_length_threshold: 50   # avg string length above which a column is "text"
+
+profiler:
+  constant_unique_threshold: 1     # unique <= this => constant column
+  boolean_unique_threshold: 2      # unique == 2 => boolean-like
+  id_unique_ratio: 0.98            # unique_ratio >= this + name hint => id
+  numeric_as_text_ratio: 0.90      # share of text values that parse numeric => numeric_as_text
+  categorical_max_unique: 20       # unique <= this => categorical
+  categorical_ratio: 0.05          # unique_ratio < this => categorical
+  missing_pattern_min_group_share: 0.20  # missingness concentrated in a category of another col
+  skew_high: 1.0                   # |skew| above this is reported as skewed
+  outlier_iqr_k: 1.5               # IQR multiplier
+  target_name_hints: [churn, attrition, target, label, exited, left, default, response, cancel]
+  measure_name_hints: [amount, price, revenue, sales, charges, salary, cost, value, quantity, units, total]
+  date_name_hints: [date, time, dt, day, month, year, timestamp]
+  id_name_hints: [id, key, code, uuid, guid, number, "no", num]
+  amount_name_hints: [amount, price, revenue, charges, sales, cost, salary, total, fee]
+  percent_name_hints: [pct, percent, rate, ratio, share]
+
+quality:
+  missing_cap: 30            # max penalty from missingness
+  missing_weight: 1.5        # avg missing% * this
+  duplicate_cap: 15          # duplicate rows penalty
+  wrong_dtype_cap: 15        # numeric stored as text etc.
+  inconsistent_cap: 20       # inconsistent text variants
+  outlier_cap: 10
+  constant_cap: 10
+  business_cap: 10           # negative age/price, future dates, end<start
+  important_col_multiplier: 2.0    # target / main measure count double in missing+outlier penalties
+  fuzzy_ratio_threshold: 0.85      # difflib ratio for inconsistent text (low-cardinality cols only)
+  inconsistent_max_unique: 50      # fuzzy matching only applied below this cardinality
+  clean_score_threshold: 95        # clean data must score at least this
+
+stats:
+  significance_alpha: 0.05
+  cramer_v_weak: 0.10
+  cramer_v_moderate: 0.30
+  cramer_v_strong: 0.50
+  corr_weak: 0.10
+  corr_moderate: 0.30
+  corr_strong: 0.50
+  eta_sq_weak: 0.01
+  eta_sq_moderate: 0.06
+  eta_sq_strong: 0.14
+  min_group_size: 2                # groups smaller than this are dropped
+  max_groups: 25                   # too many groups => test invalid
+
+charts:
+  w_data_fit: 0.5
+  w_readability: 0.3
+  w_insight_value: 0.2
+  pie_max_categories: 5            # share-of-total charts only up to this many cats
+  small_cat_max: 7                 # vertical bar up to this many categories
+  med_cat_max: 20                  # horizontal bar up to this
+  top_n_others: 10                 # >med categories: top N + Others
+  trendline_corr: 0.5              # add trendline when |r| > this
+  density_row_threshold: 5000      # scatter -> density/hexbin above this many rows
+  non_significant_penalty: 0.5     # insight_value penalty factor when p >= alpha
+  target_rate_hint: churn_rate     # label for binary-target rate aggregations
+
+kpi:
+  max_kpis: 4
+  min_rows: 30                     # suppress rate/growth KPIs below this
+
+insights:
+  min_rows: 30                     # suppress insights below this sample size
+  top_share_threshold: 0.5         # one category with > this share => Share insight
+  gap_ratio: 1.5                   # top group vs bottom group ratio for Gap insight
+  outlier_iqr_k: 1.5
+  max_insights: 8
+
+design:
+  max_colors: 7
+  max_pie_slices: 5
+  max_label_length: 15
+  max_dashboard_charts: 8
+  low_contrast_threshold: 3.0      # WCAG contrast ratio below this => warning
+  manager_max_colors: 5
+  manager_max_labels: 8
+
+pipeline:
+  cache_size: 16                   # in-memory cache of recent reports

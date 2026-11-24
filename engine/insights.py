@@ -1,0 +1,315 @@
+"""Auto-insights: ranked, evidence-backed, cautious wording, significance-aware."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from engine import cleaning, settings, stats_tests
+
+logger = logging.getLogger(__name__)
+
+
+def _cfg(key: str, default: Any) -> Any:
+    return settings.get(key, default, section="insights")
+
+
+def _binary(series: pd.Series) -> bool:
+    uniq = series.dropna().unique()
+    if len(uniq) != 2:
+        return False
+    vals = {str(v).strip().lower() for v in uniq}
+    return vals <= {
+        "yes",
+        "no",
+        "y",
+        "n",
+        "true",
+        "false",
+        "0",
+        "1",
+        "churned",
+        "retained",
+        "exited",
+        "stayed",
+        "left",
+    }
+
+
+def _binary_num(series: pd.Series) -> pd.Series:
+    return series.map(
+        lambda v: (
+            1
+            if str(v).strip().lower() in ("yes", "y", "true", "1", "churned", "exited", "left")
+            else 0
+        )
+    )
+
+
+def _insight(
+    kind: str, text: str, evidence: dict[str, Any], importance: float, significance: str | None
+) -> dict[str, Any]:
+    return {
+        "type": kind,
+        "text": text,
+        "evidence": evidence,
+        "importance": round(float(importance), 3),
+        "significance": significance,
+    }
+
+
+def _trend_insights(
+    df: pd.DataFrame, meta: dict[str, Any], measure: str | None
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not measure or meta["dataset"]["rows"] < int(_cfg("min_rows", 30)):
+        return out
+    date_cols = [c for c, i in meta["columns"].items() if i["type"] == "datetime"]
+    if not date_cols:
+        return out
+    parsed, share = cleaning.parse_dates_safe(df[date_cols[0]])
+    if share <= 0.5:
+        return out
+    values = pd.to_numeric(df[measure], errors="coerce")
+    per = pd.DataFrame({"period": parsed.dt.to_period("M"), "v": values}).dropna()
+    monthly = per.groupby("period")["v"].sum()
+    if len(monthly) < 3:
+        return out
+    x = np.arange(len(monthly))
+    slope = float(np.polyfit(x, monthly.values.astype(float), 1)[0])
+    total_pct = (
+        (monthly.iloc[-1] - monthly.iloc[0]) / abs(float(monthly.iloc[0])) * 100
+        if monthly.iloc[0]
+        else 0.0
+    )
+    sig_test = stats_tests.correlation(pd.Series(x), pd.Series(monthly.values))
+    if abs(total_pct) < 1:
+        return out
+    out.append(
+        _insight(
+            "Trend",
+            f"'{measure}' {'rose' if total_pct > 0 else 'fell'} by "
+            f"{abs(total_pct):.1f}% from {monthly.index[0]} to {monthly.index[-1]}.",
+            {
+                "column": measure,
+                "first_period": str(monthly.index[0]),
+                "last_period": str(monthly.index[-1]),
+                "first_value": float(monthly.iloc[0]),
+                "last_value": float(monthly.iloc[-1]),
+                "pct_change": round(float(total_pct), 1),
+                "monthly_slope": round(slope, 2),
+            },
+            min(1.0, abs(total_pct) / 50),
+            (
+                f"significant trend (p={sig_test['p_value']:.4f})"
+                if sig_test.get("valid") and sig_test.get("p_value", 1) < 0.05
+                else "not statistically tested"
+            ),
+        )
+    )
+    return out
+
+
+def _share_insights(df: pd.DataFrame, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    threshold = float(_cfg("top_share_threshold", 0.5))
+    for col, info in meta["columns"].items():
+        if info["type"] not in ("categorical", "boolean") or info["unique"] < 2:
+            continue
+        counts = df[col].value_counts()
+        if counts.empty:
+            continue
+        top_share = float(counts.iloc[0] / counts.sum())
+        if top_share >= threshold and len(counts) > 1:
+            out.append(
+                _insight(
+                    "Share",
+                    f"'{str(counts.index[0])}' accounts for {top_share * 100:.1f}% of all "
+                    f"'{col}' values.",
+                    {
+                        "column": col,
+                        "top_value": str(counts.index[0]),
+                        "top_count": int(counts.iloc[0]),
+                        "total_count": int(counts.sum()),
+                        "share": round(top_share, 4),
+                    },
+                    top_share,
+                    None,
+                )
+            )
+    return out[:2]
+
+
+def _gap_insights(
+    df: pd.DataFrame, meta: dict[str, Any], target: str | None, measure: str | None
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if meta["dataset"]["rows"] < int(_cfg("min_rows", 30)):
+        return out
+    cats = [
+        c
+        for c, i in meta["columns"].items()
+        if i["type"] in ("categorical", "boolean") and 2 <= i["unique"] <= 20
+    ]
+    for cat in cats:
+        if target and target in df.columns and _binary(df[target]):
+            num = _binary_num(df[target])
+            grouped = num.groupby(df[cat]).mean()
+            test = stats_tests.group_difference(df[cat], num)
+            kind = "rate"
+        elif measure and measure in df.columns:
+            num = pd.to_numeric(df[measure], errors="coerce")
+            grouped = num.groupby(df[cat]).mean()
+            test = stats_tests.group_difference(df[cat], num)
+            kind = "average"
+        else:
+            continue
+        if len(grouped) < 2:
+            continue
+        top_cat, bottom_cat = grouped.idxmax(), grouped.idxmin()
+        top_v, bottom_v = float(grouped.max()), float(grouped.min())
+        ratio = top_v / bottom_v if bottom_v else None
+        if ratio is None or ratio < float(_cfg("gap_ratio", 1.5)):
+            continue
+        significance = None
+        if test.get("valid"):
+            significance = (
+                f"p={test['p_value']:.4f}, {test['effect_name']}={test['effect_size']}"
+                if test.get("p_value") is not None
+                else None
+            )
+            p_val = test.get("p_value")
+            if p_val is None or p_val >= float(
+                settings.get("significance_alpha", 0.05, section="stats")
+            ):
+                continue  # suppress non-significant gaps
+        out.append(
+            _insight(
+                "Gap",
+                f"{top_cat} has a {kind} {ratio:.1f}x higher than {bottom_cat} "
+                f"({top_v:.2f} vs {bottom_v:.2f}) for '{cat}'.",
+                {
+                    "column": cat,
+                    "top_group": str(top_cat),
+                    "bottom_group": str(bottom_cat),
+                    "top_value": round(top_v, 4),
+                    "bottom_value": round(bottom_v, 4),
+                    "ratio": round(ratio, 2),
+                    "metric_kind": kind,
+                },
+                min(1.0, (ratio - 1) / 5 + 0.3),
+                significance or "not statistically tested",
+            )
+        )
+    return out[:3]
+
+
+def _correlation_insights(
+    df: pd.DataFrame, meta: dict[str, Any], measure: str | None
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if meta["dataset"]["rows"] < int(_cfg("min_rows", 30)):
+        return out
+    numerics = [c for c, i in meta["columns"].items() if i["type"] == "numeric"]
+    alpha = float(settings.get("significance_alpha", 0.05, section="stats"))
+    for a in numerics:
+        for b in numerics:
+            if a >= b:
+                continue
+            corr = stats_tests.correlation(df[a], df[b])
+            if not corr.get("valid"):
+                continue
+            r = corr["pearson_r"]
+            if abs(r) < float(settings.get("corr_moderate", 0.3, section="stats")):
+                continue
+            p_val = corr.get("p_value")
+            if p_val is None or p_val >= alpha:
+                continue
+            out.append(
+                _insight(
+                    "Correlation",
+                    f"'{a}' and '{b}' are associated (r = {r:.2f}); higher '{a}' tends to come "
+                    f"with {'higher' if r > 0 else 'lower'} '{b}'. Association, not causation.",
+                    {
+                        "columns": [a, b],
+                        "pearson_r": r,
+                        "p_value": corr["pearson_p"],
+                        "spearman_rho": corr["spearman_rho"],
+                        "n": corr["n"],
+                    },
+                    min(1.0, abs(r)),
+                    f"p={corr['pearson_p']:.4f}",
+                )
+            )
+    return out[:2]
+
+
+def _outlier_insights(
+    df: pd.DataFrame, meta: dict[str, Any], measure: str | None
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    numerics = (
+        [measure]
+        if measure and measure in df.columns
+        else [c for c, i in meta["columns"].items() if i["type"] == "numeric"]
+    )
+    k = float(_cfg("outlier_iqr_k", 1.5))
+    for col in numerics[:3]:
+        values = pd.to_numeric(df[col], errors="coerce").dropna()
+        if len(values) < 10:
+            continue
+        q1, q3 = values.quantile(0.25), values.quantile(0.75)
+        iqr = q3 - q1
+        if iqr == 0:
+            mad = float((values - values.median()).abs().median())
+            if mad > 0:
+                hi = float(values.median()) + 3 * mad
+            elif values.nunique() > 1 and values.value_counts().iloc[0] / len(values) > 0.5:
+                hi = float(values.mode().iloc[0])  # mostly-constant column with real exceptions
+            else:
+                continue
+        else:
+            hi = q3 + k * iqr
+        outliers = values[values > hi]
+        if len(outliers) == 0:
+            continue
+        out.append(
+            _insight(
+                "Outlier",
+                f"{len(outliers)} of {len(values)} rows in '{col}' exceed the IQR upper bound "
+                f"({hi:.2f}); they reach up to {outliers.max():.2f}.",
+                {
+                    "column": col,
+                    "upper_bound": round(float(hi), 4),
+                    "outlier_count": int(len(outliers)),
+                    "total_count": int(len(values)),
+                    "max_value": round(float(outliers.max()), 4),
+                },
+                min(1.0, len(outliers) / len(values) * 5),
+                None,
+            )
+        )
+    return out[:2]
+
+
+def generate_insights(
+    df: pd.DataFrame, meta: dict[str, Any], chart_config: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Generate ranked insights. Numbers in text are all derived from `evidence`."""
+    target = meta.get("likely_target")
+    measure = meta.get("likely_measure")
+    insights: list[dict[str, Any]] = []
+    try:
+        insights.extend(_trend_insights(df, meta, measure))
+        insights.extend(_share_insights(df, meta))
+        insights.extend(_gap_insights(df, meta, target, measure))
+        insights.extend(_correlation_insights(df, meta, measure))
+        insights.extend(_outlier_insights(df, meta, measure))
+    except Exception as exc:  # never crash insight generation
+        logger.debug("insight generation error: %s", exc)
+    max_n = int(_cfg("max_insights", 8))
+    ranked = sorted(insights, key=lambda i: -i["importance"])[:max_n]
+    return ranked

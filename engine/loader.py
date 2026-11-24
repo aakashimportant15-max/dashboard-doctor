@@ -1,0 +1,245 @@
+"""File loading: csv/xlsx/xls, encoding fallback, header detection, size guard."""
+
+from __future__ import annotations
+
+import csv
+import logging
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from engine import settings
+
+logger = logging.getLogger(__name__)
+
+
+class LoadError(Exception):
+    """Raised only for truly unreadable files (missing path, bad zip, unknown format)."""
+
+
+def _cfg(key: str, default: Any) -> Any:
+    return settings.get(key, default, section="loader")
+
+
+def _encoding_fallback(
+    path: Path, sheet: str | None, kwargs: dict[str, Any]
+) -> tuple[pd.DataFrame, list[str]]:
+    """Try utf-8, utf-8-sig, then latin-1 for csv/text files."""
+    warnings: list[str] = []
+    last_error: Exception | None = None
+    for enc in ("utf-8", "utf-8-sig", "latin-1"):
+        try:
+            df = pd.read_csv(path, encoding=enc, **kwargs)
+            if enc == "latin-1":
+                warnings.append("File was not valid UTF-8; decoded with latin-1.")
+            return df, warnings
+        except UnicodeDecodeError as exc:
+            last_error = exc
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame(), warnings
+        except pd.errors.ParserError:
+            # ragged rows (e.g. title rows above the header); rebuild manually
+            df = _read_ragged_csv(path, enc)
+            warnings.append("Header row moved: skipped ragged junk/title row(s) above the header.")
+            return df, warnings
+    raise LoadError(f"Could not decode file with utf-8, utf-8-sig or latin-1: {last_error}")
+
+
+def _read_ragged_csv(path: Path, enc: str) -> pd.DataFrame:
+    """Rebuild a frame from a csv with ragged rows: keep rows of the modal width."""
+    with open(path, encoding=enc, newline="") as fh:
+        rows = [row for row in csv.reader(fh) if row]
+    if not rows:
+        return pd.DataFrame()
+    widths = Counter(len(r) for r in rows)
+    modal = widths.most_common(1)[0][0]
+    kept = [r for r in rows if len(r) == modal]
+    if len(kept) < 2:
+        return pd.DataFrame()
+    header = [str(c).strip() for c in kept[0]]
+    body = kept[1:]
+    return pd.DataFrame(body, columns=header)
+
+
+def _strip_column_names(df: pd.DataFrame) -> pd.DataFrame:
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
+def _rename_duplicate_columns(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """Rename repeated column names to col, col_1, col_2 ... Returns (df, warning).
+
+    pandas already mangles csv duplicates to 'a.1'; we normalize those to 'a_1'.
+    """
+    import re as _re
+
+    cols = [str(c) for c in df.columns]
+    seen: dict[str, int] = {}
+    new_cols: list[str] = []
+    renames: list[tuple[str, str]] = []
+    mangled = _re.compile(r"^(.*)\.(\d+)$")
+    for c in cols:
+        m = mangled.match(c)
+        if m and m.group(1) in cols:
+            c = f"{m.group(1)}_{m.group(2)}"
+        if c in seen:
+            seen[c] += 1
+            new_cols.append(f"{c}_{seen[c]}")
+            renames.append((c, new_cols[-1]))
+        else:
+            seen[c] = 0
+            new_cols.append(c)
+    if new_cols == cols:
+        return df, None
+    df = df.copy()
+    df.columns = new_cols
+    if renames:
+        pairs = ", ".join(f"'{old}' -> '{new}'" for old, new in renames)
+        return df, f"Duplicate column names renamed: {pairs}."
+    return df, "Duplicate column names normalized (pandas mangling)."
+
+
+def _looks_like_header(df: pd.DataFrame, row_idx: int, min_ratio: float) -> bool:
+    """A row is a plausible header when most cells are non-null short-ish strings."""
+    row = df.iloc[row_idx]
+    nonnull = row.notna().sum()
+    if len(row) == 0 or nonnull == 0:
+        return False
+    if nonnull / len(row) < min_ratio:
+        return False
+    str_cells = row.dropna().astype(str)
+    if row.notna().all():
+        all_string = bool(row.dropna().map(lambda v: isinstance(v, str)).all())
+    else:
+        all_string = bool(str_cells.map(lambda v: isinstance(v, str)).all())
+    if not all_string:
+        return False
+    # header cells are usually short and not purely numeric
+    non_numeric = sum(1 for v in str_cells if not pd.api.types.is_number(v))
+    return non_numeric >= max(1, int(0.8 * len(str_cells)))
+
+
+def _detect_header_row(df_raw: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """Skip junk/title rows above the real header. Returns (fixed_df, warning)."""
+    max_candidates = int(_cfg("header_max_candidates", 10))
+    min_ratio = float(_cfg("header_min_nonnull_ratio", 0.6))
+    if df_raw.empty:
+        return df_raw, None
+    limit = min(max_candidates, len(df_raw))
+    for idx in range(limit):
+        if _looks_like_header(df_raw, idx, min_ratio):
+            if idx == 0:
+                return df_raw, None
+            new_header = [str(v).strip() for v in df_raw.iloc[idx]]
+            body = df_raw.iloc[idx + 1 :].reset_index(drop=True)
+            body.columns = new_header
+            return (
+                body,
+                f"Header row moved from row 1 to row {idx + 1}; skipped {idx} junk/title row(s).",
+            )
+    return df_raw, None
+
+
+def _size_guard(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """Deterministically sample when rows exceed max_rows."""
+    max_rows = int(_cfg("max_rows", 500000))
+    if len(df) <= max_rows:
+        return df, None
+    seed = int(_cfg("sample_seed", 42))
+    sampled = df.sample(n=max_rows, random_state=seed).reset_index(drop=True)
+    warn = (
+        f"File has {len(df)} rows, above the limit of {max_rows}; "
+        f"deterministically sampled {max_rows} rows (seed={seed})."
+    )
+    return sampled, warn
+
+
+def list_sheets(path: Path) -> list[str]:
+    """Return all sheet names of an Excel file (empty list for non-Excel)."""
+    if path.suffix.lower() in (".xlsx", ".xls"):
+        try:
+            return list(pd.ExcelFile(path).sheet_names)
+        except Exception as exc:
+            raise LoadError(f"Cannot read Excel sheets: {exc}") from exc
+    return []
+
+
+def load_file(path: str | Path, sheet: str | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """Load a csv/xlsx/xls file. Returns (dataframe, warnings). Raises LoadError if unreadable."""
+    p = Path(path)
+    if not p.exists() or not p.is_file():
+        raise LoadError(f"File not found: {p}")
+    suffix = p.suffix.lower()
+    warnings: list[str] = []
+
+    if suffix in (".xlsx", ".xls"):
+        try:
+            sheets = list(pd.ExcelFile(p).sheet_names)
+        except Exception as exc:
+            raise LoadError(f"Cannot open Excel file: {exc}") from exc
+        chosen = sheet if sheet else None
+        df = None
+        # default: first non-empty sheet
+        for name in ([chosen] if chosen else sheets):
+            try:
+                candidate = pd.read_excel(p, sheet_name=name)
+            except Exception as exc:
+                raise LoadError(f"Cannot read sheet '{name}': {exc}") from exc
+            if not candidate.empty and not _all_null(candidate):
+                df = candidate
+                break
+        if df is None:
+            if chosen and chosen in sheets:
+                return pd.DataFrame(), [f"Sheet '{chosen}' is empty."]
+            return pd.DataFrame(), ["Excel file has no non-empty sheets."]
+        if not chosen and len(sheets) > 1:
+            warnings.append(
+                f"Multiple sheets found: {sheets}. Used '{sheets[0] if sheets else ''}'."
+            )
+    elif suffix in (".csv", ".txt", ""):
+        df, enc_warn = _encoding_fallback(p, None, {})
+        warnings.extend(enc_warn)
+    else:
+        raise LoadError(f"Unsupported file type: '{p.suffix}'. Supported: .csv, .xlsx, .xls")
+
+    df = _strip_column_names(df)
+    df, header_warn = _detect_header_row(df)
+    if header_warn:
+        warnings.append(header_warn)
+        df = _strip_column_names(df)
+    df, dup_warn = _rename_duplicate_columns(df)
+    if dup_warn:
+        warnings.append(dup_warn)
+    df, size_warn = _size_guard(df)
+    if size_warn:
+        warnings.append(size_warn)
+
+    # drop fully-empty rows and columns (common in Excel exports)
+    if not df.empty:
+        df = df.dropna(how="all")
+        empty_cols = [c for c in df.columns if df[c].isna().all()]
+        if empty_cols and len(empty_cols) < len(df.columns):
+            df = df.drop(columns=empty_cols)
+            warnings.append(f"Dropped empty column(s): {', '.join(map(str, empty_cols))}.")
+    return df, warnings
+
+
+def _all_null(df: pd.DataFrame) -> bool:
+    return bool(df.empty or df.isna().all().all())
+
+
+def data_fingerprint(df: pd.DataFrame) -> str:
+    """Cheap deterministic fingerprint of a frame: shape + column names + sampled hashes."""
+    import hashlib
+
+    h = hashlib.sha256()
+    h.update(f"{df.shape[0]}x{df.shape[1]}".encode())
+    h.update("|".join(map(str, df.columns)).encode())
+    if not df.empty:
+        step = max(1, len(df) // 100)
+        for i in range(0, len(df), step):
+            row = df.iloc[i]
+            h.update("|".join("" if pd.isna(v) else str(v) for v in row).encode())
+    return h.hexdigest()
