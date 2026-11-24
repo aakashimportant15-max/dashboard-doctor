@@ -240,3 +240,61 @@ def test_rate_and_share_titles():
     pie = next((r for r in recs if r["chart"] == "pie"), None)
     if pie:
         assert pie["config"]["title"] == "Contract share of total"
+
+
+def test_non_significant_charts_penalized_below_significant_alternatives():
+    # PaymentMethod-like: a 4-category rate bar with NO real effect must rank
+    # below a significant alternative even though its fit/readability are high
+    rng = np.random.default_rng(42)
+    n = 1000
+    tenure = rng.integers(1, 72, n)
+    df = pd.DataFrame(
+        {
+            "Noise": rng.choice(["P1", "P2", "P3", "P4"], n),  # no effect on churn
+            "tenure": tenure,
+            "Churn": np.where(
+                rng.binomial(1, np.clip(0.5 - tenure * 0.006, 0.03, 0.9)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=8)
+    noise_bar = next(r for r in recs if r["x"] == "Noise" and r["chart"] == "bar")
+    bucket = next(r for r in recs if r["config"].get("buckets") and r["x"] == "tenure")
+    assert noise_bar["stats"]["group_test"]["p_value"] >= 0.05
+    assert bucket["stats"]["group_test"]["p_value"] < 0.05
+    assert bucket["score"] > noise_bar["score"]
+
+
+def test_top3_limits_same_chart_type():
+    rng = np.random.default_rng(42)
+    n = 900
+    contract = rng.choice(["M2M", "OneYear", "TwoYear"], n, p=[0.5, 0.3, 0.2])
+    service = rng.choice(["DSL", "Fiber", "No"], n)
+    payment = rng.choice(["Card", "Transfer", "Check", "Mail"], n)
+    df = pd.DataFrame(
+        {
+            "Contract": contract,
+            "Service": service,
+            "Payment": payment,
+            "Churn": np.where(
+                rng.binomial(1, np.where(contract == "M2M", 0.5, 0.05)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    recs = recommend(df, _meta(df), top_n=3)
+    types = [r["chart"] for r in recs]
+    assert max(types.count(t) for t in set(types)) <= 2, f"3 same-type charts: {types}"
+
+
+def test_renderer_axis_labels_generated_not_warned():
+    from engine import design_rules
+    from engine.config_schema import ChartConfig
+
+    df = pd.DataFrame(
+        {"Region": ["N", "S", "E", "W"] * 25, "Revenue": pd.Series(range(100), dtype=float)}
+    )
+    meta = _meta(df)
+    cfg = ChartConfig(chart="bar", x="Region", y="Revenue", agg="mean", sort="desc")
+    warnings = design_rules.check_design(cfg, df, meta)
+    assert all(w["rule"] not in ("missing_x_label", "missing_y_label") for w in warnings)

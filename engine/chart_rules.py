@@ -174,6 +174,18 @@ def recommend(
             return
         if x is not None and x in text_like:
             return
+        score = _score_candidate(data_fit, readability, insight)
+        # a chart whose own group/correlation test is NOT significant must not
+        # outrank significant alternatives: multiply the whole score down
+        test = (stats or {}).get("group_test") or (stats or {}).get("correlation")
+        alpha = float(settings.get("significance_alpha", 0.05, section="stats"))
+        if (
+            test
+            and test.get("valid")
+            and test.get("p_value") is not None
+            and test["p_value"] >= alpha
+        ):
+            score = round(score * float(_cfg("non_significant_score_factor", 0.9)), 2)
         candidates.append(
             {
                 "chart": chart,
@@ -181,7 +193,7 @@ def recommend(
                 "y": y,
                 "agg": agg,
                 "role": role,
-                "score": _score_candidate(data_fit, readability, insight),
+                "score": score,
                 "reason": reason,
                 "rejected_alternatives": rejected,
                 "stats": stats or {},
@@ -383,8 +395,8 @@ def recommend(
                 None,
                 "count",
                 "share",
-                0.6,
-                0.7,
+                float(_cfg("pie_data_fit", 0.7)),
+                float(_cfg("pie_readability", 0.8)),
                 0.4,
                 f"Pie chart: '{cat}' has only {n_unique} categories and the top one covers "
                 f"{round(top_share * 100)}% of rows, so share-of-total is meaningful. "
@@ -398,7 +410,11 @@ def recommend(
     # histogram tells a weaker story than their pairwise views; with a binary
     # target, rate comparisons beat a plain distribution
     single_numeric = len(numerics) == 1
-    hist_fit = 0.8 if single_numeric else 0.55
+    hist_fit = (
+        float(_cfg("hist_fit_single", 0.7))
+        if single_numeric
+        else float(_cfg("hist_fit_multi", 0.5))
+    )
     if target and _binary(df[target]):
         hist_fit = min(hist_fit, 0.5)
     for num in numerics:
@@ -565,22 +581,31 @@ def recommend(
         pool = [c for c in ranked if c not in chosen]
         if not pool:
             break
-        # hard constraint: distinct x column (and pair) when an alternative exists
-        fresh = [
+        cap = int(_cfg("max_same_type", 2))
+
+        def type_ok(c: dict[str, Any], cap: int = cap) -> bool:
+            return sum(1 for x in chosen if x["chart"] == c["chart"]) < cap
+
+        # hard constraint 1: distinct x column (and pair) when an alternative exists
+        fresh_x = [
             c
             for c in pool
             if (c["x"] is None or c["x"] not in used_x) and (c["x"], c["y"]) not in used_pairs
         ]
+        # hard constraint 2: at most `max_same_type` charts of the same type
+        fresh = [c for c in fresh_x if type_ok(c)] or fresh_x
         if not fresh:
             fresh = [c for c in pool if (c["x"], c["y"]) not in used_pairs]
         if not fresh:
             fresh = pool
         best = fresh[0]
-        # within a small score window, prefer an unused role (diversity tie-break)
+        # within a small score window, prefer an unused role - trend,
+        # distribution and relationship charts beat another share view on a tie
         window = [c for c in fresh if c["score"] >= best["score"] - 3]
+        unused_role = [c for c in window if c["role"] not in {x["role"] for x in chosen}]
         pick = next(
-            (c for c in window if c["role"] not in {x["role"] for x in chosen}),
-            best,
+            (c for c in unused_role if c["role"] in ("trend", "distribution", "relationship")),
+            unused_role[0] if unused_role else best,
         )
         chosen.append(pick)
         if pick["x"]:

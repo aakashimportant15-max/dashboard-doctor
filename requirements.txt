@@ -1,12 +1,19 @@
+# Core
 pandas>=2.0
 numpy>=1.24
 scipy>=1.10
 plotly>=5.18
-openpyxl>=3.1
 pyyaml>=6.0
-pytest>=7.4
-pytest-cov>=4.1
-hypothesis>=6.80
-ruff>=0.1
-black>=23.0
-xlrd>=2.0.1
+openpyxl>=3.1
+
+# Streamlit app (Week 2)
+streamlit>=1.36
+
+# Optional: PNG chart export / screenshots (gracefully skipped if missing)
+kaleido
+
+# Dev / QA
+pytest>=8.0
+pytest-cov>=5.0
+ruff>=0.5
+black>=24.0

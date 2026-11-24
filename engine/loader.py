@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import logging
 from collections import Counter
 from pathlib import Path
@@ -24,14 +25,16 @@ def _cfg(key: str, default: Any) -> Any:
 
 
 def _encoding_fallback(
-    path: Path, sheet: str | None, kwargs: dict[str, Any]
+    source: Path | io.BytesIO, sheet: str | None, kwargs: dict[str, Any]
 ) -> tuple[pd.DataFrame, list[str]]:
-    """Try utf-8, utf-8-sig, then latin-1 for csv/text files."""
+    """Try utf-8, utf-8-sig, then latin-1 for csv/text files (path or in-memory bytes)."""
     warnings: list[str] = []
     last_error: Exception | None = None
     for enc in ("utf-8", "utf-8-sig", "latin-1"):
+        if isinstance(source, io.BytesIO):
+            source.seek(0)
         try:
-            df = pd.read_csv(path, encoding=enc, **kwargs)
+            df = pd.read_csv(source, encoding=enc, **kwargs)
             if enc == "latin-1":
                 warnings.append("File was not valid UTF-8; decoded with latin-1.")
             return df, warnings
@@ -41,16 +44,20 @@ def _encoding_fallback(
             return pd.DataFrame(), warnings
         except pd.errors.ParserError:
             # ragged rows (e.g. title rows above the header); rebuild manually
-            df = _read_ragged_csv(path, enc)
+            if isinstance(source, io.BytesIO):
+                source.seek(0)
+                df = _read_ragged_csv(source.getvalue(), enc)
+            else:
+                df = _read_ragged_csv(source, enc)
             warnings.append("Header row moved: skipped ragged junk/title row(s) above the header.")
             return df, warnings
     raise LoadError(f"Could not decode file with utf-8, utf-8-sig or latin-1: {last_error}")
 
 
-def _read_ragged_csv(path: Path, enc: str) -> pd.DataFrame:
+def _read_ragged_csv(source: Path | bytes, enc: str) -> pd.DataFrame:
     """Rebuild a frame from a csv with ragged rows: keep rows of the modal width."""
-    with open(path, encoding=enc, newline="") as fh:
-        rows = [row for row in csv.reader(fh) if row]
+    text = source.decode(enc) if isinstance(source, bytes) else source.read_text(encoding=enc)
+    rows = [row for row in csv.reader(io.StringIO(text)) if row]
     if not rows:
         return pd.DataFrame()
     widths = Counter(len(r) for r in rows)
@@ -171,22 +178,37 @@ def load_file(path: str | Path, sheet: str | None = None) -> tuple[pd.DataFrame,
     p = Path(path)
     if not p.exists() or not p.is_file():
         raise LoadError(f"File not found: {p}")
-    suffix = p.suffix.lower()
+    try:
+        data = p.read_bytes()
+    except OSError as exc:
+        raise LoadError(f"Cannot read file: {exc}") from exc
+    return load_bytes(data, p.name, sheet=sheet)
+
+
+def load_bytes(data: bytes, name: str, sheet: str | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """Load csv/xlsx/xls content from in-memory bytes only (no disk cache).
+
+    Used by the Streamlit app so uploaded files are never written to disk.
+    Returns (dataframe, warnings); raises LoadError if unreadable.
+    """
+    suffix = Path(name).suffix.lower()
     warnings: list[str] = []
 
     if suffix in (".xlsx", ".xls"):
+        buffer = io.BytesIO(data)
         try:
-            sheets = list(pd.ExcelFile(p).sheet_names)
+            sheets = list(pd.ExcelFile(buffer).sheet_names)
         except Exception as exc:
             raise LoadError(f"Cannot open Excel file: {exc}") from exc
         chosen = sheet if sheet else None
         df = None
         # default: first non-empty sheet
-        for name in ([chosen] if chosen else sheets):
+        for xls_name in ([chosen] if chosen else sheets):
+            buffer.seek(0)
             try:
-                candidate = pd.read_excel(p, sheet_name=name)
+                candidate = pd.read_excel(buffer, sheet_name=xls_name)
             except Exception as exc:
-                raise LoadError(f"Cannot read sheet '{name}': {exc}") from exc
+                raise LoadError(f"Cannot read sheet '{xls_name}': {exc}") from exc
             if not candidate.empty and not _all_null(candidate):
                 df = candidate
                 break
@@ -199,10 +221,10 @@ def load_file(path: str | Path, sheet: str | None = None) -> tuple[pd.DataFrame,
                 f"Multiple sheets found: {sheets}. Used '{sheets[0] if sheets else ''}'."
             )
     elif suffix in (".csv", ".txt", ""):
-        df, enc_warn = _encoding_fallback(p, None, {})
+        df, enc_warn = _encoding_fallback(io.BytesIO(data), None, {})
         warnings.extend(enc_warn)
     else:
-        raise LoadError(f"Unsupported file type: '{p.suffix}'. Supported: .csv, .xlsx, .xls")
+        raise LoadError(f"Unsupported file type: '{suffix}'. Supported: .csv, .xlsx, .xls")
 
     df = _strip_column_names(df)
     df, header_warn = _detect_header_row(df)

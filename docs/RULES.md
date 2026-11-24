@@ -174,3 +174,29 @@ Tableau-muted, viridis subset — `config/palettes.yaml` with WCAG contrast meta
 | Contrast check | text/label colors only (ChartConfig.text_color), WCAG ratio vs white, threshold 3.0; fills never flagged | light fills are fine; unreadable text is the real problem. |
 | Skew-adjusted outlier fence | log-scale IQR (skew-adjusted) when |skew| >= profiler.skew_high = 1.0; MAD fallback; shared by profiler + insights | fewer false outliers on skewed measures; consistent everywhere. |
 | Titles | rate charts "<Target> rate by <x>"; pies "<x> share of total" | titles name the actual quantity shown. |
+
+## 13. Week-2 Part B additions (ranking + app)
+
+Ranking (`rules.yaml` -> charts):
+- `non_significant_score_factor: 0.90` — when a chart's own group/correlation
+  test is valid and `p >= stats.significance_alpha`, the WHOLE candidate score
+  is multiplied by this factor. Significant alternatives must outrank noise.
+- `max_same_type: 2` — at most 2 charts of the same type in the top-3 (hard
+  cap applied after the distinct-x constraint, before the role tie-break).
+- `pie_data_fit: 0.7`, `pie_readability: 0.8`, `hist_fit_single: 0.7`,
+  `hist_fit_multi: 0.5` — generic weights, moved from hardcoded values into
+  `rules.yaml` during benchmark tuning after the two rules above.
+
+Profiler:
+- 2-unique-column fallback target now prefers boolean-like values
+  (`Yes/No`...) over arbitrary codes (`T1/T2`) — `_outcome_score`.
+
+Design:
+- `missing_x_label` / `missing_y_label` warnings removed: the renderer always
+  generates axis labels from x/y, so a rendered figure can no longer lack one.
+
+Streamlit app (Week 2 Part B):
+- uploads parsed in memory via `loader.load_bytes` (never written to disk);
+- Streamlit telemetry off (`.streamlit/config.toml`, `gatherUsageStats=false`);
+- exports are offline: HTML has plotly.js inlined (no `src="http..."`);
+  PNG via optional kaleido (graceful skip); JSON + Markdown reports.

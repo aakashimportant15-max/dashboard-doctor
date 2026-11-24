@@ -304,19 +304,52 @@ def _profile_datetime(series: pd.Series) -> dict[str, Any]:
     }
 
 
+_OUTCOME_LIKE = {
+    "yes",
+    "no",
+    "y",
+    "n",
+    "true",
+    "false",
+    "churned",
+    "retained",
+    "exited",
+    "stayed",
+    "left",
+    "defaulted",
+    "cancelled",
+    "canceled",
+}
+
+
+def _outcome_score(values: list[str]) -> int:
+    """How much a 2-unique column looks like a Yes/No outcome vs arbitrary codes."""
+    low = {str(v).strip().lower() for v in values}
+    if low <= _OUTCOME_LIKE:
+        return 2
+    if low <= {"0", "1"}:
+        return 1
+    return 0
+
+
 def _pick_binary_target(profile: dict[str, Any]) -> str | None:
     hints = [h.lower() for h in _cfg("target_name_hints", [])]
-    best: str | None = None
+    fallback: tuple[int, str] | None = None
     for col, info in profile["columns"].items():
-        if info["type"] not in ("boolean", "categorical"):
+        if info["type"] not in ("boolean", "categorical") or info["unique"] != 2:
             continue
-        if info["unique"] != 2:
-            continue
-        if any(h in col.lower() for h in hints):
+        if any(str(h) in col.lower() for h in hints):
             return col
-        if best is None:
-            best = col
-    return best
+        # among unhinted 2-unique columns prefer the most outcome-like values,
+        # then the earliest column
+        if info.get("top_values"):
+            vals = [t["value"] for t in info["top_values"]]
+        else:
+            vals = []
+        score = _outcome_score(vals)
+        if fallback is None or score > fallback[0]:
+            fallback = (score, col)
+    return fallback[1] if fallback else None
 
 
 def _pick_main_measure(profile: dict[str, Any]) -> str | None:

@@ -159,8 +159,9 @@ def test_apply_fixes_does_not_mutate_original():
     assert cfg.to_dict() == original
     assert fixed is not cfg
     assert fixed.title
-    assert fixed.x_label == "Region"
-    assert fixed.y_label == "Revenue"
+    # axis-label warnings no longer exist: the renderer always generates labels
+    # from x/y, so apply_fixes must not invent them in the config either
+    assert fixed.x_label is None and fixed.y_label is None
     assert fixed.sort == "desc"
     assert fixed.y_axis_zero is True
 

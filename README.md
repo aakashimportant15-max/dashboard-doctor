@@ -11,8 +11,9 @@ problems, and can auto-apply design fixes to a chart config.
 - **Privacy-first** — user data is never written to disk, never logged (only column
   names, counts and statistics), never transmitted. Possible PII columns are flagged,
   values are never printed.
-- Week 1 ships the **engine + CLI** only (no UI, no Streamlit). Week 2 will add the
-  renderer and a Streamlit UI on top of the same `ChartConfig` objects.
+- Week 2 adds the **plotly renderer**, a **Streamlit app** (upload → overview →
+  recommendations → customize → export) and PNG/HTML export — all on the same
+  `ChartConfig` objects and all still 100% offline.
 
 ## Install
 
@@ -45,12 +46,34 @@ reasons and statistics, ranked insights, design warnings and per-stage timings.
 ## Run the tests
 
 ```powershell
-pytest                       # 160 tests
+pytest                       # 234 tests (engine + app + offline + benchmark)
 pytest --cov=engine --cov-report=term-missing
 ```
 
 
-## Render a chart (Week 2, engine side)
+## Run the Streamlit app
+
+```powershell
+.venv\Scripts\activate
+streamlit run app\main.py --server.port 8501 --server.address localhost
+```
+
+Or double-click-friendly: `powershell -ExecutionPolicy Bypass -File scripts
+un_app.ps1`
+
+Tabs: **Upload** (CSV/Excel, sheet picker, target/measure/audience) → **Overview**
+(quality score + grade, fixes, KPI cards, PII banner, loader warnings) →
+**Recommendations** (top-3 gallery with chart, reason, statistics, insights,
+design warnings) → **Customize** (per-chart type/x/y/agg/sort/palette/filters,
+live preview, undo/redo, "Apply all fixes") → **Export** (offline HTML with
+plotly.js inlined, PNG via optional kaleido, JSON report, Markdown
+"Why these choices"). Screenshots: `docs/images/`.
+
+Streamlit telemetry is disabled in `.streamlit/config.toml`
+(`gatherUsageStats = false`). Uploaded files are parsed **in memory only**
+(`engine.loader.load_bytes`) — they are never written to disk.
+
+## Render a chart (engine side)
 
 Use the engine renderer directly (offline; inline plotly.js on export):
 
@@ -75,8 +98,8 @@ black --check engine scripts benchmarks tests
 Everything the engine does is computed locally in memory. It never opens a network
 connection, never calls an AI service, never caches data on disk, and never logs raw
 cell values. The offline guarantee is enforced by `tests/test_offline.py`, which
-(a) AST-scans every `engine/` and `scripts/` file for forbidden network imports and
-(b) runs the full pipeline with `socket.socket` monkeypatched to raise.
+(a) AST-scans every `engine/`, `scripts/` **and `app/`** file for forbidden network
+imports and (b) runs the full pipeline with `socket.socket` monkeypatched to raise.
 
 ## Documentation
 

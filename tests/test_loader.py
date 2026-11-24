@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from engine.loader import LoadError, data_fingerprint, load_file
+from engine.loader import LoadError, data_fingerprint, load_bytes, load_file
 
 
 def test_load_basic_csv(tmp_path):
@@ -124,3 +124,17 @@ def test_size_guard_samples(tmp_path):
 def test_fingerprint_stable():
     df = pd.DataFrame({"a": [1, 2, 3]})
     assert data_fingerprint(df) == data_fingerprint(df.copy())
+
+
+def test_load_bytes_csv_matches_load_file(tmp_path):
+    path = tmp_path / "t.csv"
+    path.write_text("a,b\n1,x\n2,y\n", encoding="utf-8")
+    df1, w1 = load_file(path)
+    df2, w2 = load_bytes(path.read_bytes(), path.name)
+    pd.testing.assert_frame_equal(df1, df2)
+    assert w1 == w2
+
+
+def test_load_bytes_rejects_unsupported_type():
+    with pytest.raises(LoadError):
+        load_bytes(b"binary junk", "photo.png")

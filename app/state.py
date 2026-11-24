@@ -1,0 +1,405 @@
+"""App state + engine wiring: in-memory ingest, analysis, config history, exports.
+
+All uploaded files are processed strictly in memory (engine.loader.load_bytes);
+nothing is ever written to disk, and no cell values are ever logged.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from engine import (
+    chart_rules,
+    design_rules,
+    insights,
+    loader,
+    pipeline,
+    renderer,
+    stats_tests,
+)
+
+# keys used in st.session_state
+K_DF = "dd_df"
+K_FILE = "dd_file_name"
+K_WARN = "dd_warnings"
+K_ERROR = "dd_error"
+K_REPORT = "dd_report"
+K_SHEET = "dd_sheet"
+K_TARGET = "dd_target"
+K_MEASURE = "dd_measure"
+K_AUDIENCE = "dd_audience"
+K_CONFIGS = "dd_configs"
+K_HISTORY = "dd_history"
+K_HIST_IDX = "dd_history_idx"
+K_EXPORT_HTML = "dd_export_html"
+K_EXPORT_MD = "dd_export_md"
+K_EXPORT_JSON = "dd_export_json"
+K_EXPORT_PNG = "dd_export_png"
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB in-memory limit
+
+SUPPORTED_SUFFIXES = (".csv", ".xlsx", ".xls")
+
+AUDIENCES = ("analyst", "executive")
+
+
+# ---------------------------------------------------------------- session init
+def init_session() -> None:
+    """Create every session key once (idempotent; AppTest-safe)."""
+    defaults: dict[str, Any] = {
+        K_DF: None,
+        K_FILE: None,
+        K_WARN: [],
+        K_ERROR: None,
+        K_REPORT: None,
+        K_SHEET: None,
+        K_TARGET: None,
+        K_MEASURE: None,
+        K_AUDIENCE: "analyst",
+        K_CONFIGS: None,
+        K_HISTORY: [],
+        K_HIST_IDX: -1,
+        K_EXPORT_HTML: None,
+        K_EXPORT_MD: None,
+        K_EXPORT_JSON: None,
+        K_EXPORT_PNG: None,
+    }
+    for key, value in defaults.items():
+        st.session_state.setdefault(key, value)
+
+
+def has_analysis() -> bool:
+    return st.session_state[K_REPORT] is not None and st.session_state[K_DF] is not None
+
+
+# ---------------------------------------------------------------------- ingest
+def ingest(file: Any) -> None:
+    """Process an uploaded file fully in memory; sets df/warnings/error keys.
+
+    `file` is a Streamlit UploadedFile (needs .name, .getvalue()). Never writes
+    to disk; never logs or echoes cell values.
+    """
+    st.session_state[K_ERROR] = None
+    if file is None:
+        return
+    name = getattr(file, "name", "") or ""
+    suffix = name[name.rfind(".") :].lower() if "." in name else ""
+    if suffix not in SUPPORTED_SUFFIXES:
+        st.session_state[K_ERROR] = (
+            f"Unsupported file type '{suffix or name}'. Please upload a CSV or Excel "
+            "file (.csv, .xlsx, .xls)."
+        )
+        return
+    data = file.getvalue()  # bytes stay in memory only
+    if len(data) > MAX_UPLOAD_BYTES:
+        st.session_state[K_ERROR] = (
+            f"File is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
+            "Please upload a smaller file."
+        )
+        return
+    try:
+        df, warnings = loader.load_bytes(data, name, sheet=st.session_state[K_SHEET])
+    except loader.LoadError as exc:
+        st.session_state[K_ERROR] = _friendly_load_error(str(exc))
+        return
+    if df is None or df.empty:
+        st.session_state[K_ERROR] = (
+            "The file appears to be empty or has no readable data rows. "
+            "Check that row 1 contains column names."
+        )
+        return
+    st.session_state[K_DF] = df
+    st.session_state[K_FILE] = name
+    st.session_state[K_WARN] = list(warnings)
+    st.session_state[K_ERROR] = None
+
+
+def _friendly_load_error(message: str) -> str:
+    """Translate loader errors into short, user-facing text (no cell values)."""
+    if "File not found" in message:
+        return "The file could not be read. Please re-attach it and try again."
+    if "Cannot open Excel" in message or "Cannot read sheet" in message:
+        return "The Excel file seems to be corrupted or password-protected. Try re-saving it."
+    if "Could not decode" in message:
+        return "The file encoding is not supported (tried UTF-8 and latin-1). Re-save as UTF-8 CSV."
+    if "Unsupported file type" in message:
+        return "Unsupported file type. Please upload a CSV or Excel file."
+    return f"Could not load the file: {message.splitlines()[0][:200]}"
+
+
+def sheet_options(file: Any) -> list[str]:
+    """Sheet names for Excel uploads (empty list otherwise)."""
+    if file is None:
+        return []
+    name = (getattr(file, "name", "") or "").lower()
+    if not name.endswith((".xlsx", ".xls")):
+        return []
+    try:
+        import io
+
+        return list(pd.ExcelFile(io.BytesIO(file.getvalue())).sheet_names)
+    except Exception:
+        return []
+
+
+# -------------------------------------------------------------------- analysis
+@st.cache_data(show_spinner="Analyzing data...", max_entries=8)
+def _analyze_cached(
+    data: bytes,
+    name: str,
+    sheet: str | None,
+    target: str | None,
+    measure: str | None,
+    audience: str,
+) -> tuple[pd.DataFrame, list[str], dict[str, Any] | None]:
+    """Cached full pipeline over in-memory bytes (st.cache_data on memory only)."""
+    df, warnings = loader.load_bytes(data, name, sheet=sheet)
+    report = pipeline.analyze(df, target=target, measure=measure, audience=audience)
+    warnings = list(warnings) + [w for w in report.get("warnings", []) if w not in warnings]
+    report = copy.deepcopy(report)
+    return df, warnings, report
+
+
+def analyze_current(data: bytes, name: str) -> None:
+    """Run (or fetch cached) analysis for the current session parameters."""
+    try:
+        df, warnings, report = _analyze_cached(
+            data,
+            name,
+            st.session_state[K_SHEET],
+            st.session_state[K_TARGET],
+            st.session_state[K_MEASURE],
+            st.session_state[K_AUDIENCE],
+        )
+    except loader.LoadError as exc:
+        st.session_state[K_ERROR] = _friendly_load_error(str(exc))
+        return
+    except Exception as exc:  # unreadable content: show a friendly message, never crash
+        st.session_state[K_ERROR] = (
+            f"Could not analyze the file ({type(exc).__name__}). "
+            "Try re-saving it as a plain CSV and uploading again."
+        )
+        return
+    st.session_state[K_DF] = df
+    st.session_state[K_FILE] = name
+    st.session_state[K_WARN] = warnings
+    st.session_state[K_REPORT] = report
+    if report is None or not report.get("charts"):
+        st.session_state[K_ERROR] = (
+            "Analysis produced no charts. The dataset may have too few usable columns."
+        )
+        return
+    st.session_state[K_ERROR] = None
+    configs = [dict(c["config"]) for c in report["charts"]]
+    set_configs(configs, push_history=True)
+
+
+# ------------------------------------------------------------- config history
+def set_configs(configs: list[dict[str, Any]], push_history: bool = True) -> None:
+    """Store the current chart configs; optionally snapshot for undo/redo."""
+    st.session_state[K_CONFIGS] = copy.deepcopy(configs)
+    if push_history:
+        history: list[Any] = list(st.session_state[K_HISTORY])
+        idx = int(st.session_state[K_HIST_IDX])
+        del history[idx + 1 :]
+        history.append(copy.deepcopy(configs))
+        st.session_state[K_HISTORY] = history
+        st.session_state[K_HIST_IDX] = len(history) - 1
+
+
+def undo() -> None:
+    idx = int(st.session_state.get(K_HIST_IDX, -1))
+    history: list[Any] = st.session_state[K_HISTORY]
+    if idx > 0:
+        idx -= 1
+        st.session_state[K_HIST_IDX] = idx
+        st.session_state[K_CONFIGS] = copy.deepcopy(history[idx])
+
+
+def redo() -> None:
+    idx = int(st.session_state.get(K_HIST_IDX, -1))
+    history: list[Any] = st.session_state[K_HISTORY]
+    if idx < len(history) - 1:
+        idx += 1
+        st.session_state[K_HIST_IDX] = idx
+        st.session_state[K_CONFIGS] = copy.deepcopy(history[idx])
+
+
+def can_undo() -> bool:
+    return int(st.session_state.get(K_HIST_IDX, -1)) > 0
+
+
+def can_redo() -> bool:
+    return int(st.session_state.get(K_HIST_IDX, -1)) < len(st.session_state.get(K_HISTORY, [])) - 1
+
+
+def apply_all_fixes() -> None:
+    """Run design_rules.apply_fixes over every current chart config."""
+    df = st.session_state.get(K_DF)
+    report = st.session_state.get(K_REPORT)
+    if df is None or report is None or st.session_state.get(K_CONFIGS) is None:
+        return
+    profile = report.get("profile", {})
+    fixed: list[dict[str, Any]] = []
+    for cfg_dict in st.session_state.get(K_CONFIGS) or []:
+        from engine.config_schema import ChartConfig
+
+        cfg = ChartConfig.from_dict(cfg_dict)
+        warnings = design_rules.check_design(
+            cfg, df, profile, audience=st.session_state[K_AUDIENCE]
+        )
+        fixed.append(design_rules.apply_fixes(cfg, warnings).to_dict())
+    set_configs(fixed, push_history=True)
+
+
+# --------------------------------------------------------------- presentation
+def chart_stats_text(rec: dict[str, Any]) -> str:
+    """Human text for a chart's statistics (p-value, effect size)."""
+    stats = rec.get("stats") or {}
+    parts: list[str] = []
+    group_test = stats.get("group_test") or {}
+    correlation = stats.get("correlation") or {}
+    test = group_test if group_test.get("valid") else correlation
+    if test.get("p_value") is not None:
+        parts.append(f"p={stats_tests.format_p_value(test['p_value'])}")
+    if group_test.get("valid") and group_test.get("effect_size") is not None:
+        parts.append(f"{group_test.get('effect_name', 'effect')}={group_test['effect_size']}")
+    if correlation.get("valid"):
+        parts.append(f"r={correlation.get('r')}")
+    if stats.get("top_share") is not None:
+        parts.append(f"top share={round(stats['top_share'] * 100, 1)}%")
+    return ", ".join(parts) if parts else "no significance test for this chart type"
+
+
+def insights_text(rec: dict[str, Any]) -> list[str]:
+    """One-line insight strings for a chart record."""
+    out: list[str] = []
+    for ins in rec.get("insights") or []:
+        if isinstance(ins, dict):
+            out.append(str(ins.get("text") or ins.get("message") or ins))
+        else:
+            out.append(str(ins))
+    return out
+
+
+def pii_columns(report: dict[str, Any] | None) -> list[str]:
+    """Column names flagged as possible PII by the profiler."""
+    if not report:
+        return []
+    return [
+        w
+        for w in (report.get("warnings", []) + report.get("profile", {}).get("warnings", []))
+        if "PII" in w
+    ]
+
+
+# ---------------------------------------------------------------------- export
+def build_export_html(df: pd.DataFrame, configs: list[dict[str, Any]]) -> str:
+    """One offline HTML page with every chart and plotly.js inlined."""
+    from engine.config_schema import ChartConfig
+
+    pages: list[str] = []
+    plotly_js = ""
+    for i, cfg_dict in enumerate(configs, start=1):
+        try:
+            fig = renderer.render(df, ChartConfig.from_dict(cfg_dict))
+        except Exception as exc:  # invalid user-edited config: skip, never crash export
+            pages.append(f"<h2>Chart {i}</h2><p>Could not render: {type(exc).__name__}</p>")
+            continue
+        if i == 1:
+            plotly_js = fig.to_html(include_plotlyjs="inline", full_html=False).split("<div", 1)[0]
+        pages.append(
+            f"<h2 style='font-family:sans-serif'>Chart {i}</h2>"
+            + renderer.figure_to_html(fig, include_plotlyjs=False)
+        )
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<title>Dashboard Doctor export</title></head><body>"
+        + plotly_js
+        + "".join(pages)
+        + "</body></html>"
+    )
+
+
+def build_export_json(report: dict[str, Any] | None) -> str:
+    return json.dumps(report or {}, indent=2, default=str)
+
+
+def build_markdown_report(report: dict[str, Any] | None, df: pd.DataFrame | None) -> str:
+    """'Why these choices' markdown report (all numbers from the real report)."""
+    if not report or df is None:
+        return ""
+    meta = report.get("meta", {})
+    quality = report.get("quality", {})
+    lines: list[str] = [
+        "# Dashboard Doctor — Why these choices",
+        "",
+        f"**Dataset:** {meta.get('file', st.session_state.get(K_FILE, 'in-memory data'))} "
+        f"({meta.get('rows', len(df))} rows, {meta.get('cols', df.shape[1])} columns)",
+        f"**Quality score:** {quality.get('score', 'n/a')} "
+        f"(grade {quality.get('grade', 'n/a')})",
+        f"**Audience:** {meta.get('audience', 'analyst')} · "
+        f"**Target:** {meta.get('likely_target') or 'not detected'} · "
+        f"**Measure:** {meta.get('likely_measure') or 'not detected'}",
+        "",
+    ]
+    fixes = quality.get("fixes") or []
+    if fixes:
+        lines += ["## Data fixes applied", ""]
+        for fx in fixes:
+            lines.append(f"- {fx}")
+        lines.append("")
+    lines += ["## Recommended charts", ""]
+    for i, rec in enumerate(report.get("charts", []), start=1):
+        cfg = rec.get("config", {})
+        lines.append(f"### {i}. {cfg.get('title') or rec.get('chart', '?')}")
+        lines.append(
+            f"- **Type:** {rec.get('chart')} · **x:** {cfg.get('x')} · "
+            f"**y:** {cfg.get('y')} · **agg:** {cfg.get('agg')}"
+        )
+        lines.append(f"- **Score:** {rec.get('score')}")
+        lines.append(f"- **Why:** {rec.get('reason')}")
+        stats_txt = chart_stats_text(rec)
+        if stats_txt:
+            lines.append(f"- **Statistics:** {stats_txt}")
+        for ins in insights_text(rec):
+            lines.append(f"- **Insight:** {ins}")
+        warns = rec.get("design_warnings") or []
+        if warns:
+            lines.append(f"- **Design warnings:** {len(warns)} (see app or JSON report)")
+        lines.append("")
+    lines += [
+        "## Ranking rules",
+        "",
+        "Charts are scored on data fit (0.5), readability (0.3) and insight value (0.2).",
+        "The top-3 uses distinct x dimensions, at most 2 charts of the same type, and",
+        "charts whose own significance test is not significant are penalized.",
+        "",
+        "All thresholds live in `config/rules.yaml`; everything runs 100% offline.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def export_png(df: pd.DataFrame, configs: list[dict[str, Any]]) -> dict[str, bytes] | None:
+    """PNG bytes per chart via kaleido; None when kaleido is unavailable."""
+    try:
+        import kaleido  # noqa: F401
+    except ImportError:
+        return None
+    from engine.config_schema import ChartConfig
+
+    out: dict[str, bytes] = {}
+    for i, cfg_dict in enumerate(configs, start=1):
+        try:
+            fig = renderer.render(df, ChartConfig.from_dict(cfg_dict))
+            name = (cfg_dict.get("title") or f"chart_{i}").replace(" ", "_")[:40]
+            out[f"{i:02d}_{name}.png"] = fig.to_image(format="png", scale=2)
+        except Exception:
+            continue
+    return out or None

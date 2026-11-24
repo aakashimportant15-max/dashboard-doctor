@@ -173,25 +173,9 @@ def check_design(
             f'Generate title "{_generated_title(config, df, meta)}".',
             auto_fixable=True,
         )
-    if config.chart in ("line", "bar", "horizontal_bar", "scatter", "box") and (
-        config.x or config.y
-    ):
-        if not config.x_label:
-            add(
-                "low",
-                "missing_x_label",
-                f"X axis label missing (x='{config.x}').",
-                f"Set x_label to '{config.x}'.",
-                auto_fixable=True,
-            )
-        if not config.y_label and config.chart not in ("pie",):
-            add(
-                "low",
-                "missing_y_label",
-                f"Y axis label missing (y='{config.y}').",
-                f"Set y_label to '{config.y}'.",
-                auto_fixable=True,
-            )
+    # NOTE: axis-label warnings were removed on purpose - the renderer always
+    # generates axis labels from the x/y columns, so a rendered figure can no
+    # longer lack one; warning about the raw config would be pure noise.
 
     if _red_green_only(palette):
         add(

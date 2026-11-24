@@ -60,6 +60,10 @@ charts:
   w_insight_value: 0.2
   pie_max_categories: 5            # share-of-total charts only up to this many cats
   pie_min_categories: 3            # below this a bar is strictly better than a pie
+  pie_data_fit: 0.7                # share-of-total pie base fit
+  pie_readability: 0.8             # pies read well with few slices
+  hist_fit_single: 0.7             # histogram fit when it is the only numeric view
+  hist_fit_multi: 0.5              # histogram fit when pairwise numeric views exist
   small_cat_max: 7                 # vertical bar up to this many categories
   med_cat_max: 20                  # horizontal bar up to this
   top_n_others: 10                 # >med categories: top N + Others
@@ -67,6 +71,8 @@ charts:
   density_row_threshold: 5000      # scatter -> density/hexbin above this many rows
   target_rate_buckets: 5           # quantile buckets for "target rate by numeric bucket" charts
   non_significant_penalty: 0.5     # insight_value penalty factor when p >= alpha
+  non_significant_score_factor: 0.90  # whole-score multiplier when the chart's own test is non-significant
+  max_same_type: 2                 # at most N charts of the same type in the top-3
   target_rate_hint: churn_rate     # label for binary-target rate aggregations
 
 kpi:

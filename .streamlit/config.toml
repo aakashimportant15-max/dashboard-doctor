@@ -1,0 +1,8 @@
+# Streamlit runtime configuration (local, privacy-first).
+# Telemetry is disabled: the app never sends usage stats anywhere.
+
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true

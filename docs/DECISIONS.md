@@ -223,3 +223,28 @@ general rule change recorded here.
     share of total"). The design-rule title generator uses the same forms.
 51. Verified after the changes: benchmark stays 31 cases / top-1 100% / top-3
     100% without any case-specific tuning; all 218 tests pass.
+52. **Non-significant test = whole-score penalty (0.90, rules.yaml)**: a chart
+    whose own p >= alpha must not beat significant alternatives. Real telco
+    proof: tenure-bucket rate bar 66.81 (p<0.001) > PaymentMethod rate bar
+    64.81 (p=0.2187) > PaymentMethod heatmap 47.71.
+53. **Top-3 type cap `max_same_type: 2`**: telco top-3 is bar/bar/pie; applied
+    after distinct-x, before the role tie-break, relaxed only when nothing else
+    qualifies.
+54. **Axis-label warnings removed**: renderer always writes labels from x/y;
+    warning about the raw config was pure noise. `missing_title` stays.
+55. **Fallback target prefers boolean-like values**: `Renewed` (Yes/No) beats
+    `Tier` (T1/T2) when no name hint matches — fixed a benchmark regression
+    honestly instead of hardcoding.
+56. **Benchmark tuning stayed in rules.yaml**: pie weights (0.7/0.8) and
+    histogram fits (single 0.7, multi 0.5) moved from code to `rules.yaml`;
+    benchmark back to 31 cases / top-1 100% / top-3 100%.
+57. **App uploads in memory only**: `loader.load_bytes` parses bytes directly
+    (CSV via BytesIO encodings, Excel via BytesIO); nothing touches disk.
+    Streamlit telemetry disabled; `st.cache_data` keys on in-memory bytes.
+58. **Exports offline by construction**: HTML concatenates an inlined plotly.js
+    `<script>` block (extracted once) + per-chart `figure_to_html(..., False)`;
+    test asserts no `src="http` anywhere.
+59. Verified after Part B: 234 tests pass, ruff/black clean, benchmark 100/100,
+    headless smoke test HTTP 200 on `/` and `/_stcore/health`, AppTest flows
+    (upload telco → 4 metrics + 3 charts; broken xlsx → friendly error;
+    apply-fixes + undo restore configs; offline HTML export).

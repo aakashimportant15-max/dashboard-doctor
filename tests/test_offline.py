@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE = ROOT / "engine"
 SCRIPTS = ROOT / "scripts"
+APP = ROOT / "app"
 
 FORBIDDEN_MODULES = {
     "requests",
@@ -42,7 +43,7 @@ FORBIDDEN_MODULES = {
 
 
 def _iter_source_files():
-    for base in (ENGINE, SCRIPTS):
+    for base in (ENGINE, SCRIPTS, APP):
         yield from sorted(base.glob("*.py"))
 
 
@@ -58,7 +59,7 @@ def _all_imported_names(tree: ast.AST) -> list[str]:
     return names
 
 
-def test_no_forbidden_imports_in_engine_and_scripts():
+def test_no_forbidden_imports_in_engine_scripts_and_app():
     offenders = []
     for py in _iter_source_files():
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
