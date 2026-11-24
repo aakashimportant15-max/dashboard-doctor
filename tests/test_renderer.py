@@ -7,6 +7,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import pytest
 
+from engine import settings
 from engine.config_schema import ChartConfig
 from engine.renderer import figure_to_html, render, render_recommendation
 
@@ -185,3 +186,70 @@ def test_figure_to_html_offline_inline(df):
     assert len(inline) > 3_000_000
     bare = figure_to_html(render(df, _cfg()), include_plotlyjs=False)
     assert len(bare) < 50_000  # relies on a page that already ships plotly.js
+
+
+def _big_frame(n: int = 500_000) -> pd.DataFrame:
+    rng = np.random.default_rng(42)
+    ts = pd.date_range("2024-01-01", periods=n, freq="5min")
+    df = pd.DataFrame(
+        {
+            "ts": ts,
+            "value": 50 + np.sin(np.arange(n) / 500) * 10 + rng.normal(0, 2, n),
+            "temp": 20 + rng.normal(0, 3, n),
+            "status": rng.choice(["ok", "warn", "missing"], n, p=[0.85, 0.1, 0.05]),
+        }
+    )
+    df.loc[df["status"] == "missing", "value"] = np.nan
+    return df
+
+
+def test_line_downsamples_to_time_bins_on_big_frames():
+    df = _big_frame()
+    cfg = ChartConfig(chart="line", x="ts", y="value", agg="mean", y_axis_zero=False)
+    fig = render(df, cfg)
+    points = sum(len(trace.x) for trace in fig.data)
+    max_bins = int(settings.get("line_bins", 500, section="renderer"))
+    assert points <= max_bins + 2, f"line kept {points} points (limit {max_bins})"
+
+
+def test_scatter_deterministic_sample_on_big_frames():
+    df = _big_frame(60_000)
+    cfg = ChartConfig(chart="scatter", x="value", y="temp", y_axis_zero=False)
+    fig1 = render(df, cfg)
+    fig2 = render(df, cfg)
+    n_pts = max(len(t.x) for t in fig1.data)
+    max_points = int(settings.get("max_plot_points", 5000, section="renderer"))
+    assert n_pts <= max_points
+    # deterministic: same input -> identical sampled coordinates
+    np.testing.assert_array_equal(fig1.data[0].x, fig2.data[0].x)
+
+
+def test_density_pre_binned_on_big_frames():
+    df = _big_frame()
+    cfg = ChartConfig(chart="density", x="value", y="temp")
+    fig = render(df, cfg)
+    cells = sum(len(t.z) for t in fig.data if hasattr(t, "z") and t.z is not None)
+    assert cells <= 60 * 60, f"density grid too large: {cells} cells"
+
+
+def test_histogram_pre_binned_on_big_frames():
+    df = _big_frame()
+    cfg = ChartConfig(chart="histogram", x="value")
+    fig = render(df, cfg)
+    bars = sum(len(t.x) for t in fig.data)
+    bins = int(settings.get("hist_bins", 64, section="renderer"))
+    assert bars <= bins + 1
+
+
+def test_export_html_under_5mb_for_500k_rows():
+    from app import state
+
+    df = _big_frame()
+    cfgs = [
+        ChartConfig(chart="line", x="ts", y="value", agg="mean", y_axis_zero=False).to_dict(),
+        ChartConfig(chart="scatter", x="value", y="temp", y_axis_zero=False).to_dict(),
+        ChartConfig(chart="density", x="value", y="temp").to_dict(),
+    ]
+    html = state.build_export_html(df, cfgs)
+    assert len(html) < 5_000_000, f"export too large: {len(html):,} bytes"
+    assert 'src="http' not in html

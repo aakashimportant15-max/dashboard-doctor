@@ -117,10 +117,10 @@ def _looks_like_header(df: pd.DataFrame, row_idx: int, min_ratio: float) -> bool
     if nonnull / len(row) < min_ratio:
         return False
     str_cells = row.dropna().astype(str)
-    if row.notna().all():
-        all_string = bool(row.dropna().map(lambda v: isinstance(v, str)).all())
-    else:
-        all_string = bool(str_cells.map(lambda v: isinstance(v, str)).all())
+    # all cells must BE strings (or NaN) - astype(str) here would erase type
+    # info and make a data row with a NaN look like a header (real bug seen on
+    # telemetry CSVs: the header row was demoted into the data)
+    all_string = bool(len(row.dropna()) and row.dropna().map(lambda v: isinstance(v, str)).all())
     if not all_string:
         return False
     # header cells are usually short and not purely numeric

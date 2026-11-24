@@ -90,6 +90,10 @@ def check_design(
     palette = get_palette(config.palette)
 
     def add(severity: str, rule: str, message: str, suggested_fix: str, auto_fixable: bool = False):
+        # invariant: a warning must never render blank - fall back to the rule
+        # name / a generic action if a builder ever produces empty text
+        message = (str(message) or "").strip() or f"Design issue: {rule}"
+        suggested_fix = (str(suggested_fix) or "").strip() or "Review this chart manually."
         checks.append(
             {
                 "severity": severity,

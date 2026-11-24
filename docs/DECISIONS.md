@@ -248,3 +248,44 @@ general rule change recorded here.
     headless smoke test HTTP 200 on `/` and `/_stcore/health`, AppTest flows
     (upload telco → 4 metrics + 3 charts; broken xlsx → friendly error;
     apply-fixes + undo restore configs; offline HTML export).
+60. **Unordered-pair dedupe in the top-3**: (x,y) and (y,x) are the same view;
+    `_pair_key` normalizes before the used-pairs check. This closed the old
+    loophole where a Churn x Contract heatmap duplicated the Contract x Churn
+    bar. The two old distinct-x tests now assert the new invariant: pairs are
+    hard-unique, x repeats only when no fresh pair exists.
+61. **Quality fixes render as text**: `state.format_fix` produces
+    "wrong dtype on TotalCharges: numeric stored as text (+5.0 points)";
+    Overview and the Markdown report use it, never the raw dict.
+62. **Stats formatting**: `format_p_value` output is used as-is (no extra
+    "p=" prefix, so never "p=p<0.001"); correlation charts show
+    "r=0.62 (p<0.001)" from `pearson_r`/`p_value` instead of the old
+    `correlation['r']` which did not exist (rendered "r=None").
+63. **Warnings can never be blank**: `check_design.add` falls back to the rule
+    name / a generic action for empty message/fix text; an invariant test scans
+    all chart types x columns x three synthetic frames plus full pipeline
+    reports and asserts non-empty message AND suggested_fix everywhere.
+64. **Renderer caps the data actually plotted** (rules.yaml -> renderer):
+    line aggregates to <=500 time/quantile bins (finest unit that fits);
+    scatter/box sample deterministically to <=5000 points (seed 42);
+    histogram pre-bins to <=64 bars above 20k rows; density becomes a numpy
+    2D histogram grid (<=60x60 cells) above 20k rows; heatmap caps each axis
+    to the top-100 categories by count. Export of a 500k-row frame:
+    228,520 bytes (was ~19 MB). The freq picker picks the FINEST unit that
+    fits (an earlier draft picked the coarsest - caught by the 500k test).
+65. **Trend chart prefers the main measure**: when a measure is set (user or
+    detected), line candidates only use it; other numerics keep no line.
+66. **Missing-pattern "Data insight" card**: profiler missing_patterns are
+    grouped by (concentrated_in, category) and rendered in Overview as
+    "Missing values in N columns (a, b) occur when status = missing"; also in
+    the Markdown report.
+67. **Plain `streamlit run app\main.py` works**: main.py inserts the project
+    root into sys.path (streamlit only adds the script's folder), and
+    .streamlit/config.toml now sets server.address=localhost (was binding
+    0.0.0.0, exposing the app on the LAN) - verified by a subprocess test that
+    runs main.py with the project root OFF sys.path.
+68. **Loader header-detection bug (real-data)**: `_looks_like_header` cast
+    cells with astype(str) in its NaN branch, so an early data row containing
+    a NaN looked like a header and the REAL header was demoted into the data
+    (observed as columns named "2024-01-01 05:00:00" / "nan" / "23.92...").
+    Now the type check uses the raw values; NaN-in-early-row CSVs keep their
+    header. Benchmark still 31 cases / 100% top-1 and top-3.

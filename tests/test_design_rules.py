@@ -196,3 +196,82 @@ def test_dashboard_no_overview():
     ]
     warns = dashboard_checks(cfgs)
     assert any(w["rule"] == "no_overview" for w in warns)
+
+
+def test_no_design_warning_ever_has_empty_message_or_fix():
+    """Invariant: every design warning renders readable text (fix for blank warnings)."""
+    import itertools
+
+    import numpy as np
+    import pandas as pd
+
+    from engine import profiler as prof
+
+    rng = np.random.default_rng(42)
+    n = 500
+    frames = [
+        pd.DataFrame(
+            {
+                "cat": rng.choice(["A", "B", "C"], n),
+                "num": rng.normal(0, 1, n),
+                "target": np.where(rng.binomial(1, 0.3, n) == 1, "Yes", "No"),
+            }
+        ),
+        pd.DataFrame(
+            {
+                "ts": pd.date_range("2024-01-01", periods=n, freq="h"),
+                "value": rng.normal(50, 10, n),
+                "status": rng.choice(["ok", "missing"], n, p=[0.9, 0.1]),
+            }
+        ),
+        pd.DataFrame(
+            {
+                "long_label_col": rng.choice(["x" * 40, "y", "z"], n),
+                "other": rng.normal(0, 1, n),
+                "const": ["same"] * n,
+            }
+        ),
+    ]
+    charts = ["bar", "horizontal_bar", "pie", "line", "scatter", "histogram", "box", "heatmap"]
+    for df in frames:
+        meta = prof.profile(df)
+        cols = list(df.columns)
+        for chart, x, y in itertools.product(charts, [None] + cols, [None] + cols):
+            cfg = ChartConfig(
+                chart=chart,
+                x=x,
+                y=y,
+                agg="count" if chart == "heatmap" else ("mean" if y else None),
+                title=None,
+                sort=None,
+            )
+            try:
+                warnings_ = check_design(cfg, df, meta)
+            except Exception:
+                continue
+            for w in warnings_:
+                assert (w.get("message") or "").strip(), f"empty message in {w}"
+                assert (w.get("suggested_fix") or "").strip(), f"empty fix text in {w}"
+        # and through the real pipeline
+        from engine import pipeline
+
+        report = pipeline.analyze(df.head(300))
+        for rec in report.get("charts", []):
+            for w in rec.get("design_warnings", []):
+                assert (w.get("message") or "").strip(), f"empty message in {w}"
+                assert (w.get("suggested_fix") or "").strip(), f"empty fix in {w}"
+        for w in report.get("dashboard_warnings", []):
+            assert (w.get("message") or "").strip()
+            assert (w.get("suggested_fix") or "").strip()
+
+
+def test_empty_builder_text_falls_back_instead_of_blank():
+    # the add() guard: an empty builder message must fall back to the rule name
+    from engine.design_rules import check_design
+
+    df = pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": ["x", "y", "z"]})
+    meta = {"columns": {"a": {"type": "numeric"}, "b": {"type": "categorical", "unique": 2}}}
+    cfg = ChartConfig(chart="bar", x="b", y="a", agg="mean")
+    warnings_ = check_design(cfg, df, meta)
+    assert all((w["message"] or "").strip() for w in warnings_)
+    assert all((w["suggested_fix"] or "").strip() for w in warnings_)

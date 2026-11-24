@@ -167,3 +167,70 @@ $ curl -s -o /dev/null -w "%{http_code}" http://localhost:8599/_stcore/health
 - CI pipeline (pytest + ruff + black + benchmark on every push).
 - Optional: per-user report persistence, scheduled runs, more export formats (PPTX/PDF),
   large-file streaming, i18n.
+
+## Addendum — real-data bug-fix round (all tests synthetic-only)
+
+A 103 MB / 1.49 M-row hourly telemetry CSV (sampled to 500k) exposed 8 issues;
+each is fixed with tests, all synthetic (data/ fixtures only):
+
+1. Top-3 dedupe on unordered pairs — `_pair_key`; a scatter A/B and scatter B/A
+   (or a Churn×Contract heatmap duplicating the Contract×Churn bar) can no
+   longer both appear. Test: two highly correlated numeric columns (r≈1).
+2. Quality fixes render as readable lines: "wrong dtype on TotalCharges:
+   numeric stored as text (+5.0 points)" — in Overview and the Markdown report.
+3. Stats text: "p<0.001" (never "p=p<0.001"); correlation/scatter/density now
+   show "r=0.62 (p<0.001)" instead of "r=None" (the old code read a key that
+   does not exist).
+4. Design warnings can never be blank: `check_design.add` falls back to the
+   rule name / a generic action; invariant test scans 8 chart types × all
+   column combos × 3 frames + full pipeline reports (message AND fix non-empty).
+5. Renderer caps plotted data (rules.yaml → renderer): line → ≤500 time/quantile
+   bins; scatter/box → deterministic ≤5000-point sample (seed 42); histogram →
+   ≤64 pre-binned bars above 20k rows; density → numpy 2D histogram grid
+   (≤60×60 cells); heatmap → top-100 categories per axis. Measured on a
+   synthetic 500k-row frame: full offline HTML export = 228,520 bytes
+   (< 5 MB; was ~19.3 MB).
+6. Trend chart prefers the main measure: with a measure set, line candidates
+   only use it (no more lines over arbitrary numerics).
+7. Missing patterns surface in Overview as a readable "💡 Data insight" card:
+   "Missing values in 3 columns (pressure, temp, value) occur when
+   telemetry_status = missing" (also in the Markdown report).
+8. `streamlit run app\main.py` works from any working directory (main.py puts
+   the project root on sys.path; streamlit only adds the script folder) and
+   `.streamlit/config.toml` now sets `address = "localhost"` — previously the
+   app also bound a LAN address (192.168.0.105), which violated privacy.
+
+Bonus root-cause fix found while reproducing the telemetry profile: the loader's
+header detection demoted the REAL header into the data when an early data row
+contained a NaN (columns became "2024-01-01 05:00:00", "nan", "23.92...").
+Fixed in `_looks_like_header` (raw type check, no astype(str)) with a test.
+
+### Real outputs for this round
+
+```
+$ pytest --cov=engine
+253 passed in 188.05s          (234 -> 253, zero failures)
+TOTAL   1900   173   91%       (engine coverage 91% >= 85%)
+
+$ ruff check .                 All checks passed!
+$ black --check .              47 files would be left unchanged.
+$ python benchmarks/run_benchmark.py
+Cases: 31
+Top-1 match: 100.0%
+Top-3 match: 100.0%
+```
+
+Renderer on the synthetic 500k frame (measured):
+
+```
+line 0.37s   html  17,829 B   (249 weekly bins from 500,000 hourly points)
+scatter 0.06s html 120,079 B  (5,000-point deterministic sample)
+density 0.09s html  90,357 B  (2D histogram grid)
+histogram 0.06s html  8,775 B (64 pre-binned bars)
+box 0.08s    html  90,507 B   (5,000-point sample)
+export (3 charts + inlined plotly.js): 228,520 B  < 5,000,000 B
+```
+
+AppTest on the synthetic 500k CSV: upload → no exception, 4 KPI metrics,
+3 charts, export HTML < 5 MB with no `src="http` — covered by
+`tests/test_app.py::test_export_and_apptest_on_synthetic_500k_frame`.

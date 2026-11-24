@@ -138,3 +138,20 @@ def test_load_bytes_csv_matches_load_file(tmp_path):
 def test_load_bytes_rejects_unsupported_type():
     with pytest.raises(LoadError):
         load_bytes(b"binary junk", "photo.png")
+
+
+def test_data_row_with_nan_is_not_treated_as_header(tmp_path):
+    # real bug: a NaN in an early data row made _looks_like_header demote the
+    # real header into the data (seen on telemetry CSVs)
+    path = tmp_path / "t.csv"
+    path.write_text(
+        "ts,value,status\n"
+        "2024-01-01 00:00:00,,ok\n"
+        "2024-01-01 01:00:00,1.5,ok\n"
+        "2024-01-01 02:00:00,2.5,warn\n",
+        encoding="utf-8",
+    )
+    df, warnings_ = load_file(path)
+    assert list(df.columns) == ["ts", "value", "status"]
+    assert not any("Header row moved" in w for w in warnings_)
+    assert len(df) == 3

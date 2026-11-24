@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+# make `streamlit run app/main.py` work from any working directory: streamlit
+# only adds the script's own folder to sys.path, not the project root
+import sys
+from pathlib import Path
+
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 import streamlit as st
 
 st.set_page_config(page_title="Dashboard Doctor", page_icon="🩺", layout="wide")

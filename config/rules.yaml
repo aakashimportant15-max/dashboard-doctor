@@ -99,3 +99,13 @@ design:
 
 pipeline:
   cache_size: 16                   # in-memory cache of recent reports
+
+renderer:
+  max_plot_points: 5000            # scatter/box: deterministic sample cap
+  sample_seed: 42                  # deterministic sampling seed
+  line_bins: 500                   # line: aggregate to at most this many x-bins
+  hist_bins: 64                    # histogram: pre-binned bar bins on huge frames
+  hist_direct_rows: 20000          # below this, plot the raw histogram trace
+  density_bins: 60                 # density: 2D histogram bins per axis
+  density_direct_rows: 20000       # below this, use plotly's density heatmap
+  heatmap_max_side: 100            # heatmap: cap categories per axis

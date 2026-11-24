@@ -6,3 +6,4 @@ gatherUsageStats = false
 
 [server]
 headless = true
+address = "localhost"   # never bind a public interface (privacy-first)

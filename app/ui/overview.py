@@ -34,9 +34,16 @@ def render() -> None:
     fixes = quality.get("fixes") or []
     if fixes:
         for fx in fixes:
-            st.markdown(f"- {fx}")
+            st.markdown(f"- {state.format_fix(fx)}")
     else:
         st.markdown("- None needed — the dataset passed all checks.")
+
+    missing_lines = state.missing_insight_lines(report)
+    if missing_lines:
+        st.success(
+            "💡 **Data insight:** " + " · ".join(missing_lines),
+            icon=None,
+        )
 
     st.subheader("Loader / profile warnings")
     warnings = st.session_state[state.K_WARN] or []

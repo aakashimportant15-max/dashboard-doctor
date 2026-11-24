@@ -139,6 +139,13 @@ def _readability(
     return max(0.1, min(1.0, score))
 
 
+def _pair_key(x: str | None, y: str | None) -> tuple:
+    """Unordered key for a column pair: (a, b) and (b, a) are the same view."""
+    if x is None or y is None:
+        return (x, y)
+    return (x, y) if str(x) <= str(y) else (y, x)
+
+
 def recommend(
     df: pd.DataFrame,
     meta: dict[str, Any],
@@ -203,7 +210,10 @@ def recommend(
 
     # datetime + numeric -> line
     for dt in datetimes:
-        for num in numerics:
+        # prefer the main measure (user-chosen or detected) for the trend chart;
+        # other numerics only get a line when no measure exists
+        line_numerics = [num for num in numerics if num == measure] if measure else list(numerics)
+        for num in line_numerics:
             if num == dt:
                 continue
             # insight: correlate the measure with its time order
@@ -567,15 +577,16 @@ def recommend(
                 stats,
             )
 
-    # diversity: no two top charts may share the same x column (or the same
-    # primary column pair) when an alternative exists; role diversity is kept as
-    # a tie-breaker inside a small score window.
+    # diversity: no two top charts may share the same x column, or the same
+    # UNORDERED column pair ((x,y) and (y,x) count as one view) when an
+    # alternative exists; role diversity is kept as a tie-breaker inside a
+    # small score window.
     ranked = sorted(candidates, key=lambda c: -c["score"])
     if not ranked:
         return []
     chosen: list[dict[str, Any]] = [ranked[0]]
     used_x: set[str] = {c["x"] for c in chosen if c["x"]}
-    used_pairs: set[tuple] = {(c["x"], c["y"]) for c in chosen}
+    used_pairs: set[tuple] = {_pair_key(c["x"], c["y"]) for c in chosen}
 
     while len(chosen) < top_n:
         pool = [c for c in ranked if c not in chosen]
@@ -590,12 +601,13 @@ def recommend(
         fresh_x = [
             c
             for c in pool
-            if (c["x"] is None or c["x"] not in used_x) and (c["x"], c["y"]) not in used_pairs
+            if (c["x"] is None or c["x"] not in used_x)
+            and _pair_key(c["x"], c["y"]) not in used_pairs
         ]
         # hard constraint 2: at most `max_same_type` charts of the same type
         fresh = [c for c in fresh_x if type_ok(c)] or fresh_x
         if not fresh:
-            fresh = [c for c in pool if (c["x"], c["y"]) not in used_pairs]
+            fresh = [c for c in pool if _pair_key(c["x"], c["y"]) not in used_pairs]
         if not fresh:
             fresh = pool
         best = fresh[0]
@@ -610,7 +622,7 @@ def recommend(
         chosen.append(pick)
         if pick["x"]:
             used_x.add(pick["x"])
-        used_pairs.add((pick["x"], pick["y"]))
+        used_pairs.add(_pair_key(pick["x"], pick["y"]))
 
     chosen = sorted(chosen, key=lambda c: -c["score"])[:top_n]
 

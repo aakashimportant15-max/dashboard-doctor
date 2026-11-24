@@ -200,3 +200,19 @@ Streamlit app (Week 2 Part B):
 - Streamlit telemetry off (`.streamlit/config.toml`, `gatherUsageStats=false`);
 - exports are offline: HTML has plotly.js inlined (no `src="http..."`);
   PNG via optional kaleido (graceful skip); JSON + Markdown reports.
+
+## 14. Real-data bug-fix round (synthetic-only tests)
+
+- Top-3 dedupe now uses the UNORDERED column pair (`chart_rules._pair_key`):
+  two charts on (a,b) and (b,a) can never both appear.
+- Renderer caps: `rules.yaml -> renderer` (max_plot_points 5000, line_bins 500,
+  hist_bins 64, density_bins 60, heatmap_max_side 100; direct-trace thresholds
+  hist_direct_rows / density_direct_rows 20000). Line = time/quantile bins,
+  density = numpy 2D histogram, scatter/box = deterministic sample (seed 42).
+- Loader: header detection no longer demotes the real header when an early
+  data row contains NaN (raw type check, no astype(str)).
+- Design warnings: guaranteed non-empty message and suggested_fix (fallbacks
+  in `add()`), plus an invariant test over many configs and pipeline reports.
+- App: fixes rendered as readable lines ("name on columns: detail (+N points)"),
+  stats as "p<0.001" / "r=0.62 (p<0.001)", missing patterns as a Data insight
+  card, sys.path fix for plain `streamlit run`, server.address=localhost.

@@ -143,6 +143,16 @@ _DEFAULT_RULES: dict[str, Any] = {
         "manager_max_labels": 8,
     },
     "pipeline": {"cache_size": 16},
+    "renderer": {
+        "max_plot_points": 5000,
+        "sample_seed": 42,
+        "line_bins": 500,
+        "hist_bins": 64,
+        "hist_direct_rows": 20000,
+        "density_bins": 60,
+        "density_direct_rows": 20000,
+        "heatmap_max_side": 100,
+    },
 }
 
 

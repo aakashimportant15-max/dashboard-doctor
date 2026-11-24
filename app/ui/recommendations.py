@@ -43,5 +43,7 @@ def render() -> None:
         if warns:
             with st.expander(f"Design warnings ({len(warns)})"):
                 for w in warns:
-                    st.markdown(f"- **{w.get('rule')}** ({w.get('severity')}): {w.get('message')}")
+                    st.markdown(
+                        f"- **{w.get('rule')}** ({w.get('severity')}): {state.format_design_warning(w)}"
+                    )
         st.divider()

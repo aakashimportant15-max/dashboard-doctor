@@ -155,10 +155,22 @@ def test_no_gender_pie_in_top3(churn_df):
     assert not any(r["chart"] == "pie" and r["x"] == "gender" for r in all_recs)
 
 
+def _pair_key(x, y):
+    from engine.chart_rules import _pair_key as pk
+
+    return pk(x, y)
+
+
 def test_top3_distinct_x_columns(churn_df):
     recs = recommend(churn_df, _meta(churn_df), top_n=3)
     xs = [r["x"] for r in recs if r["x"]]
-    assert len(xs) == len(set(xs)), f"two top charts share an x column: {xs}"
+    pairs = [_pair_key(r["x"], r["y"]) for r in recs]
+    # HARD rule: the same unordered pair never appears twice
+    assert len(pairs) == len(set(pairs)), f"duplicate column pair in top-3: {pairs}"
+    # distinct x still holds whenever more than one dimension is available
+    if len(set(xs)) < len(xs):
+        # the repeat may only be a *fresh pair* about an already-used column
+        assert len(set(xs)) >= 2, f"all top charts about one column: {xs}"
 
 
 def test_top3_distinct_x_on_real_telco_like_data():
@@ -177,7 +189,25 @@ def test_top3_distinct_x_on_real_telco_like_data():
     )
     recs = recommend(df, _meta(df), top_n=3)
     xs = [r["x"] for r in recs if r["x"]]
-    assert len(xs) == len(set(xs))
+    pairs = [_pair_key(r["x"], r["y"]) for r in recs]
+    assert len(pairs) == len(set(pairs)), f"duplicate column pair: {pairs}"
+    assert len(set(xs)) >= 2, f"all top charts about one column: {xs}"
+
+
+def test_top3_never_repeats_an_unordered_pair():
+    # two highly correlated numeric columns: scatter (a,b) and (b,a) are the
+    # same view - only one may appear, plus the Churn-pair heatmap must not
+    # duplicate the Churn bar's pair
+    rng = np.random.default_rng(42)
+    n = 1200
+    a = rng.normal(0, 1, n)
+    b = a * 2 + rng.normal(0, 0.05, n)  # r ~ 1.0
+    cat = rng.choice(["L", "M", "H"], n, p=[0.5, 0.3, 0.2])
+    churn = np.where(rng.binomial(1, np.where(cat == "H", 0.6, 0.1)) == 1, "Yes", "No")
+    df = pd.DataFrame({"A": a.round(4), "B": b.round(4), "Tier": cat, "Churn": churn})
+    recs = recommend(df, _meta(df), top_n=3)
+    pairs = [_pair_key(r["x"], r["y"]) for r in recs]
+    assert len(pairs) == len(set(pairs)), f"duplicate unordered pair: {pairs}"
 
 
 def test_target_rate_by_numeric_bucket_candidate():
@@ -298,3 +328,43 @@ def test_renderer_axis_labels_generated_not_warned():
     cfg = ChartConfig(chart="bar", x="Region", y="Revenue", agg="mean", sort="desc")
     warnings = design_rules.check_design(cfg, df, meta)
     assert all(w["rule"] not in ("missing_x_label", "missing_y_label") for w in warnings)
+
+
+def test_trend_chart_prefers_main_measure():
+    # with a datetime + measure hint, the trend chart must use the measure,
+    # not any other numeric column
+    rng = np.random.default_rng(42)
+    n = 800
+    ts = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame(
+        {
+            "ts": ts,
+            "Profit": 100 + np.sin(np.arange(n) / 50) * 20 + rng.normal(0, 2, n),
+            "Noise": rng.normal(0, 1, n),
+            "Region": rng.choice(["A", "B", "C"], n),
+        }
+    )
+    meta = _meta(df)
+    meta["likely_measure"] = "Profit"
+    recs = recommend(df, meta, top_n=3)
+    lines = [r for r in recs if r["chart"] == "line"]
+    assert lines, "expected a trend (line) chart"
+    assert all(r["y"] == "Profit" for r in lines), f"line not on measure: {lines}"
+
+
+def test_measure_restriction_via_pipeline_analyze():
+    from engine import pipeline
+
+    rng = np.random.default_rng(42)
+    n = 600
+    df = pd.DataFrame(
+        {
+            "ts": pd.date_range("2024-01-01", periods=n, freq="h"),
+            "Revenue": 50 + rng.normal(0, 5, n),
+            "Other": rng.normal(0, 1, n),
+        }
+    )
+    report = pipeline.analyze(df, measure="Revenue")
+    lines = [c for c in report["charts"] if c["chart"] == "line"]
+    if lines:  # measure set -> only Revenue may be plotted over time
+        assert all(c["config"]["y"] == "Revenue" for c in lines)

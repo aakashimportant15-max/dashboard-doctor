@@ -259,21 +259,73 @@ def apply_all_fixes() -> None:
 
 # --------------------------------------------------------------- presentation
 def chart_stats_text(rec: dict[str, Any]) -> str:
-    """Human text for a chart's statistics (p-value, effect size)."""
+    """Human text for a chart's statistics (p-value, effect size, correlation)."""
     stats = rec.get("stats") or {}
     parts: list[str] = []
     group_test = stats.get("group_test") or {}
     correlation = stats.get("correlation") or {}
     test = group_test if group_test.get("valid") else correlation
-    if test.get("p_value") is not None:
-        parts.append(f"p={stats_tests.format_p_value(test['p_value'])}")
+    if test.get("valid") and test.get("p_value") is not None:
+        # format_p_value already emits 'p<0.001' / 'p=0.0123' - never prefix it
+        parts.append(stats_tests.format_p_value(test["p_value"]))
     if group_test.get("valid") and group_test.get("effect_size") is not None:
         parts.append(f"{group_test.get('effect_name', 'effect')}={group_test['effect_size']}")
     if correlation.get("valid"):
-        parts.append(f"r={correlation.get('r')}")
+        r = correlation.get("pearson_r")
+        if r is not None:
+            rp = correlation.get("p_value")
+            parts.append(
+                f"r={r} ({stats_tests.format_p_value(rp)})" if rp is not None else f"r={r}"
+            )
     if stats.get("top_share") is not None:
         parts.append(f"top share={round(stats['top_share'] * 100, 1)}%")
     return ", ".join(parts) if parts else "no significance test for this chart type"
+
+
+def format_fix(fix: dict[str, Any]) -> str:
+    """Readable one-line text for a quality fix: name, columns, points gained."""
+    name = str(fix.get("fix") or "fix").replace("_", " ")
+    columns = fix.get("columns") or []
+    cols = ""
+    if isinstance(columns, (list, tuple)) and columns:
+        shown = [str(c) for c in columns[:6]]
+        cols = " on " + (
+            ", ".join(shown) + (f" (+{len(columns) - 6} more)" if len(columns) > 6 else "")
+        )
+    elif isinstance(columns, str) and columns:
+        cols = f" on {columns}"
+    detail = str(fix.get("detail") or "").strip()
+    impact = fix.get("impact")
+    points = f" (+{impact} points)" if isinstance(impact, (int, float)) else ""
+    return f"{name}{cols}: {detail}{points}" if detail else f"{name}{cols}{points}"
+
+
+def format_design_warning(warning: dict[str, Any]) -> str:
+    """Readable one-line design warning; never blank (rule name fallback)."""
+    message = str(warning.get("message") or "").strip()
+    if not message:
+        message = str(warning.get("rule") or "design issue").replace("_", " ")
+    fix = str(warning.get("suggested_fix") or "").strip()
+    return f"{message} → {fix}" if fix else message
+
+
+def missing_insight_lines(report: dict[str, Any] | None) -> list[str]:
+    """Readable 'Data insight' lines for non-random missing-value patterns."""
+    if not report:
+        return []
+    patterns = (report.get("profile") or {}).get("missing_patterns") or []
+    groups: dict[tuple[str, str], list[str]] = {}
+    for p in patterns:
+        key = (str(p.get("concentrated_in", "")), str(p.get("category", "")))
+        groups.setdefault(key, []).append(str(p.get("column", "")))
+    lines = []
+    for (col, category), cols in groups.items():
+        names = ", ".join(sorted(cols))
+        lines.append(
+            f"Missing values in {len(cols)} column{'s' if len(cols) != 1 else ''} "
+            f"({names}) occur when {col} = {category}"
+        )
+    return lines
 
 
 def insights_text(rec: dict[str, Any]) -> list[str]:
@@ -352,7 +404,13 @@ def build_markdown_report(report: dict[str, Any] | None, df: pd.DataFrame | None
     if fixes:
         lines += ["## Data fixes applied", ""]
         for fx in fixes:
-            lines.append(f"- {fx}")
+            lines.append(f"- {format_fix(fx)}")
+        lines.append("")
+    missing_lines = missing_insight_lines(report)
+    if missing_lines:
+        lines += ["## Data insight (missing patterns)", ""]
+        for ln in missing_lines:
+            lines.append(f"- {ln}")
         lines.append("")
     lines += ["## Recommended charts", ""]
     for i, rec in enumerate(report.get("charts", []), start=1):
