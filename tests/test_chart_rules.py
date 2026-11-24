@@ -153,3 +153,90 @@ def test_no_gender_pie_in_top3(churn_df):
     # and on the real telco-like fixture gender is 2-valued, so no gender pie at all
     all_recs = recommend(churn_df, _meta(churn_df), top_n=8)
     assert not any(r["chart"] == "pie" and r["x"] == "gender" for r in all_recs)
+
+
+def test_top3_distinct_x_columns(churn_df):
+    recs = recommend(churn_df, _meta(churn_df), top_n=3)
+    xs = [r["x"] for r in recs if r["x"]]
+    assert len(xs) == len(set(xs)), f"two top charts share an x column: {xs}"
+
+
+def test_top3_distinct_x_on_real_telco_like_data():
+    # Contract has both a strong bar and a pie candidate; only one may survive
+    rng = np.random.default_rng(42)
+    n = 600
+    contract = rng.choice(["Month-to-month", "Two year"], n, p=[0.5, 0.5])
+    df = pd.DataFrame(
+        {
+            "Contract": contract,
+            "MonthlyCharges": rng.uniform(20, 120, n).round(2),
+            "Churn": np.where(
+                rng.binomial(1, np.where(contract == "Month-to-month", 0.5, 0.05)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    recs = recommend(df, _meta(df), top_n=3)
+    xs = [r["x"] for r in recs if r["x"]]
+    assert len(xs) == len(set(xs))
+
+
+def test_target_rate_by_numeric_bucket_candidate():
+    rng = np.random.default_rng(42)
+    n = 800
+    tenure = rng.integers(1, 72, n)
+    df = pd.DataFrame(
+        {
+            "tenure": tenure,
+            "Churn": np.where(
+                rng.binomial(1, np.clip(0.5 - tenure * 0.006, 0.03, 0.9)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=8)
+    bucket = next((r for r in recs if r["config"].get("buckets")), None)
+    assert bucket is not None, "no target-rate-by-bucket candidate produced"
+    assert bucket["chart"] == "bar" and bucket["agg"] == "rate"
+    assert bucket["config"]["buckets"] == 5
+    assert "quantile" in bucket["reason"]
+    stats = bucket["stats"]["group_test"]
+    assert stats["valid"] and stats["p_value"] < 0.05
+
+
+def test_target_charts_ranked_above_plain_distributions():
+    rng = np.random.default_rng(42)
+    n = 800
+    tenure = rng.integers(1, 72, n)
+    df = pd.DataFrame(
+        {
+            "tenure": tenure,
+            "Churn": np.where(
+                rng.binomial(1, np.clip(0.5 - tenure * 0.006, 0.03, 0.9)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=8)
+    bucket_score = next(r["score"] for r in recs if r["config"].get("buckets"))
+    hist = [r for r in recs if r["chart"] == "histogram"]
+    assert hist and bucket_score > hist[0]["score"]
+
+
+def test_rate_and_share_titles():
+    rng = np.random.default_rng(42)
+    n = 600
+    contract = rng.choice(["M2M", "TwoYear"], n)
+    df = pd.DataFrame(
+        {
+            "Contract": contract,
+            "Churn": np.where(
+                rng.binomial(1, np.where(contract == "M2M", 0.5, 0.05)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    recs = recommend(df, _meta(df), top_n=6)
+    rate_chart = next(r for r in recs if r["agg"] == "rate")
+    assert rate_chart["config"]["title"] == "Churn rate by Contract"
+    pie = next((r for r in recs if r["chart"] == "pie"), None)
+    if pie:
+        assert pie["config"]["title"] == "Contract share of total"

@@ -17,7 +17,7 @@ profiler:
   categorical_max_unique: 20       # unique <= this => categorical
   categorical_ratio: 0.05          # unique_ratio < this => categorical
   missing_pattern_min_group_share: 0.20  # missingness concentrated in a category of another col
-  skew_high: 1.0                   # |skew| above this is reported as skewed
+  skew_high: 1.0                   # |skew| above this switches to the skew-adjusted outlier fence
   outlier_iqr_k: 1.5               # IQR multiplier
   target_name_hints: [churn, attrition, target, label, exited, left, default, response, cancel]
   measure_name_hints: [amount, price, revenue, sales, charges, salary, cost, value, quantity, units, total]
@@ -65,6 +65,7 @@ charts:
   top_n_others: 10                 # >med categories: top N + Others
   trendline_corr: 0.5              # add trendline when |r| > this
   density_row_threshold: 5000      # scatter -> density/hexbin above this many rows
+  target_rate_buckets: 5           # quantile buckets for "target rate by numeric bucket" charts
   non_significant_penalty: 0.5     # insight_value penalty factor when p >= alpha
   target_rate_hint: churn_rate     # label for binary-target rate aggregations
 

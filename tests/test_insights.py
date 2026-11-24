@@ -85,12 +85,23 @@ def test_outlier_insight_iqr():
     assert "2 of" in out["text"]
 
 
-def test_share_insight_share_matches(churn_df):
-    meta = profiler.profile(churn_df)
-    insights = generate_insights(churn_df, meta)
+def test_share_insight_share_matches():
+    df = pd.DataFrame({"Region": ["North"] * 60 + ["South"] * 30 + ["East"] * 10})
+    meta = profiler.profile(df)
+    insights = generate_insights(df, meta)
     share = next(i for i in insights if i["type"] == "Share")
     text_share = re.search(r"([\d.]+)%", share["text"]).group(1)
     assert abs(float(text_share) - share["evidence"]["share"] * 100) < 0.11
+
+
+def test_no_share_insight_on_binary_target(churn_df):
+    # a binary column's majority-class share is trivial (just 1 - the rate)
+    meta = profiler.profile(churn_df)
+    insights = generate_insights(churn_df, meta)
+    assert all(
+        i["type"] != "Share" or i["evidence"]["column"] not in ("Churn", "Contract")
+        for i in insights
+    )
 
 
 def test_max_insights_cap(churn_df):
@@ -108,7 +119,7 @@ def test_share_insight_suppressed_when_near_uniform():
 
 
 def test_share_insight_kept_when_dominant():
-    df = pd.DataFrame({"Tier": ["Free"] * 90 + ["Paid"] * 10})
+    df = pd.DataFrame({"Tier": ["Free"] * 90 + ["Paid"] * 5 + ["Pro"] * 5})
     meta = profiler.profile(df)
     insights = generate_insights(df, meta)
     share = next(i for i in insights if i["type"] == "Share")
@@ -118,9 +129,9 @@ def test_share_insight_kept_when_dominant():
 def test_share_insight_gap_rule_configurable():
     from engine import settings
 
-    df = pd.DataFrame({"Cat": ["A"] * 55 + ["B"] * 45})
+    df = pd.DataFrame({"Cat": ["A"] * 55 + ["B"] * 44 + ["C"] * 1})
     meta = profiler.profile(df)
-    # default: 55% vs 45% is a 0.10 gap < 0.15 -> suppressed
+    # default: 55% vs 44% is a 0.11 gap < 0.15 -> suppressed
     assert all(i["type"] != "Share" for i in generate_insights(df, meta))
     sec = settings.get_section("insights")
     sec["share_min_gap"] = 0.05  # lower the bar -> the insight appears

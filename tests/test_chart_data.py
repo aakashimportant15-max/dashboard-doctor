@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -137,3 +138,38 @@ def test_unknown_chart_and_agg_raise(df):
 def test_accepts_dict_config(df):
     out = prepare_chart_data(df, {"chart": "bar", "x": "Region", "y": "Revenue", "agg": "sum"})
     assert out.loc[out["Region"] == "North", "Revenue"].iloc[0] == 1000.0
+
+
+def test_buckets_quantile_rate():
+    rng = np.random.default_rng(42)
+    n = 500
+    tenure = rng.integers(1, 72, n)
+    df = pd.DataFrame(
+        {
+            "tenure": tenure,
+            "Churn": np.where(
+                rng.binomial(1, np.clip(0.5 - tenure * 0.006, 0.03, 0.9)) == 1, "Yes", "No"
+            ),
+        }
+    )
+    out = prepare_chart_data(
+        df, ChartConfig(chart="bar", x="tenure", y="Churn", agg="rate", buckets=5)
+    )
+    assert sorted(out["tenure"].unique()) == ["Q1", "Q2", "Q3", "Q4", "Q5"]
+    manual = (
+        df.assign(
+            b=pd.qcut(df["tenure"], 5, labels=False),
+            v=df["Churn"].map({"Yes": 1, "No": 0}),
+        )
+        .groupby("b")["v"]
+        .mean()
+        .sort_values(ascending=False)
+        .tolist()
+    )
+    assert list(out["Churn"]) == [pytest.approx(v) for v in manual]
+
+
+def test_buckets_too_few_distinct_values_raises():
+    df = pd.DataFrame({"x": [1, 1, 1, 1], "Churn": ["Yes", "No", "No", "No"]})
+    with pytest.raises(ValueError, match="bucket"):
+        prepare_chart_data(df, ChartConfig(chart="bar", x="x", y="Churn", agg="rate", buckets=5))

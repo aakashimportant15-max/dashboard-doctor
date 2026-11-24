@@ -37,6 +37,20 @@ def binary_to_numeric(series: pd.Series) -> pd.Series:
     return result
 
 
+def _bucket_numeric_x(data: pd.DataFrame, x: str, n_buckets: int) -> pd.DataFrame:
+    """Replace a numeric x column with quantile-bucket labels (Q1..Qn, duplicates dropped)."""
+    numeric = pd.to_numeric(data[x], errors="coerce")
+    binned = pd.qcut(numeric, q=n_buckets, duplicates="drop")
+    n_cats = len(binned.cat.categories)
+    labels = np.array([f"Q{code + 1}" for code in binned.cat.codes], dtype=object)
+    data[x] = pd.Series(labels, index=data.index).where(binned.notna(), None)
+    if n_cats < 2:
+        raise ValueError(
+            f"cannot bucket '{x}' into {n_buckets} quantiles (too few distinct values)"
+        )
+    return data
+
+
 def _agg_callable(agg: str):
     if agg == "rate":
         return "mean"
@@ -104,6 +118,8 @@ def prepare_chart_data(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> p
         raise ValueError(f"'{cfg.chart}' needs a y column")
     if x is not None and cfg.chart == "line":
         data[x] = pd.to_datetime(data[x], errors="coerce")
+    if cfg.buckets and x is not None:
+        data = _bucket_numeric_x(data, x, int(cfg.buckets))
     if agg == "rate":
         data[y] = binary_to_numeric(data[y])
     elif agg in ("mean", "sum", "min", "max", "median"):

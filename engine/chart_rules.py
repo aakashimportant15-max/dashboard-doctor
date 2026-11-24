@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
@@ -244,7 +243,7 @@ def recommend(
             continue
         stats = _stats_for(df, cat, y_name, agg_kind)
         insight = _insight_value_from_stats(stats)
-        title = _title(y_name, cat, kind="rate" if agg_kind == "rate" else "mean")
+        title = f"{y_name} rate by {cat}" if agg_kind == "rate" else _title(y_name, cat)
         if n_unique <= int(_cfg("small_cat_max", 7)):
             add(
                 "bar",
@@ -327,6 +326,48 @@ def recommend(
                 stats,
             )
 
+    # binary target by numeric buckets (quantile bins) -> target-rate bar
+    if target and _binary(df[target]) and target in df.columns:
+        n_buckets = int(_cfg("target_rate_buckets", 5))
+        for num in numerics:
+            if cols[num]["unique"] < 10:
+                continue
+            try:
+                bucketed = pd.qcut(
+                    pd.to_numeric(df[num], errors="coerce"), q=n_buckets, duplicates="drop"
+                )
+            except (ValueError, TypeError):
+                continue
+            if bucketed.nunique() < 2:
+                continue
+            stats = _stats_for(df.assign(**{num: bucketed}), num, target, "rate")
+            insight = _insight_value_from_stats(stats)
+            add(
+                "bar",
+                num,
+                target,
+                "rate",
+                "comparison",
+                0.85,
+                0.75,
+                insight,
+                f"Bar chart: '{num}' bucketed into {bucketed.nunique()} quantile bins (Q1-Q{bucketed.nunique()}) "
+                f"shows how the '{target}' rate changes across '{num}' - a target-rate view "
+                f"that a plain distribution of '{num}' would hide.",
+                ["histogram rejected: a distribution alone misses the target relationship"],
+                ChartConfig(
+                    chart="bar",
+                    x=num,
+                    y=target,
+                    agg="rate",
+                    sort="desc",
+                    buckets=n_buckets,
+                    title=f"{target} rate by {num} bucket",
+                    y_axis_zero=False,
+                ),
+                stats,
+            )
+
     # share-of-total pie allowed when few categories (but >= pie_min_categories:
     # a 2-slice pie is never better than a bar of the same two values)
     pie_min = int(_cfg("pie_min_categories", 3))
@@ -349,14 +390,17 @@ def recommend(
                 f"{round(top_share * 100)}% of rows, so share-of-total is meaningful. "
                 f"Bar preferred when comparing exact values.",
                 ["bar is preferred for exact comparison"],
-                ChartConfig(chart="pie", x=cat, title=_title("share", cat, kind="share")),
+                ChartConfig(chart="pie", x=cat, title=_title(None, cat, kind="share")),
                 stats,
             )
 
     # single numeric -> histogram (+box); when several numerics exist the
-    # histogram tells a weaker story than their pairwise views
+    # histogram tells a weaker story than their pairwise views; with a binary
+    # target, rate comparisons beat a plain distribution
     single_numeric = len(numerics) == 1
     hist_fit = 0.8 if single_numeric else 0.55
+    if target and _binary(df[target]):
+        hist_fit = min(hist_fit, 0.5)
     for num in numerics:
         if cols[num]["unique"] < 5:
             continue
@@ -507,37 +551,42 @@ def recommend(
                 stats,
             )
 
-    # diversity: pick top 3 covering different roles where possible.
-    # The spec asks for one trend/distribution chart, one comparison, one relationship.
+    # diversity: no two top charts may share the same x column (or the same
+    # primary column pair) when an alternative exists; role diversity is kept as
+    # a tie-breaker inside a small score window.
     ranked = sorted(candidates, key=lambda c: -c["score"])
     if not ranked:
         return []
     chosen: list[dict[str, Any]] = [ranked[0]]
+    used_x: set[str] = {c["x"] for c in chosen if c["x"]}
+    used_pairs: set[tuple] = {(c["x"], c["y"]) for c in chosen}
 
-    def best_with(pred: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
-        for c in ranked:
-            if c not in chosen and pred(c):
-                return c
-        return None
-
-    first_role = chosen[0]["role"]
-    if first_role not in ("trend", "distribution"):
-        cand = best_with(lambda c: c["role"] in ("trend", "distribution"))
-    else:
-        cand = best_with(lambda c: c["role"] != first_role)
-    if cand is None:
-        cand = best_with(lambda c: c["role"] != first_role)
-    if cand is not None:
-        chosen.append(cand)
-    used = {c["role"] for c in chosen}
-    cand = best_with(lambda c: c["role"] not in used)
-    if cand is not None:
-        chosen.append(cand)
-    for c in ranked:  # fill remaining slots even if the role repeats
-        if len(chosen) >= top_n:
+    while len(chosen) < top_n:
+        pool = [c for c in ranked if c not in chosen]
+        if not pool:
             break
-        if c not in chosen:
-            chosen.append(c)
+        # hard constraint: distinct x column (and pair) when an alternative exists
+        fresh = [
+            c
+            for c in pool
+            if (c["x"] is None or c["x"] not in used_x) and (c["x"], c["y"]) not in used_pairs
+        ]
+        if not fresh:
+            fresh = [c for c in pool if (c["x"], c["y"]) not in used_pairs]
+        if not fresh:
+            fresh = pool
+        best = fresh[0]
+        # within a small score window, prefer an unused role (diversity tie-break)
+        window = [c for c in fresh if c["score"] >= best["score"] - 3]
+        pick = next(
+            (c for c in window if c["role"] not in {x["role"] for x in chosen}),
+            best,
+        )
+        chosen.append(pick)
+        if pick["x"]:
+            used_x.add(pick["x"])
+        used_pairs.add((pick["x"], pick["y"]))
+
     chosen = sorted(chosen, key=lambda c: -c["score"])[:top_n]
 
     results = []
@@ -548,7 +597,9 @@ def recommend(
 
 def _title(y: str | None, x: str | None, kind: str = "") -> str:
     if kind == "share":
-        return f"Share by {x}"
+        return f"{x} share of total"
+    if kind == "rate":
+        return f"{y} rate by {x}"
     if y is None:
         return f"Distribution of {x}" if x else "Overview"
     return f"{y} by {x}"

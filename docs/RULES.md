@@ -43,7 +43,7 @@ text-dates (parse success >90%) → boolean (2 unique) → id (unique ratio ≥9
 | Semantic types | email, url, phone, pincode, national-id-like, percent, currency, gender, city-like | regex-based, fully offline; date-like strings are excluded from the phone pattern. |
 | PII flag | columns with email/phone/national-id semantics add a report warning | values are never printed, logged or stored. |
 | Missing-pattern check | flag when ≥20% of a column's missing values sit in one category of another low-cardinality column AND that category's missing rate exceeds the overall rate | distinguishes "structural" missingness (e.g. free tier has no score) from random. |
-| Outlier rule | IQR fence (1.5×IQR); MAD fallback (3×MAD) when IQR=0; skipped for 0/1 columns | IQR is the standard robust fence; 0/1 columns have no meaningful outliers. |
+| Outlier rule | plain IQR fence for symmetric data; log-scale IQR fence when |skew| >= 1.0 (log1p for positive skew, mirrored for negative); MAD fallback when IQR=0; skipped for 0/1 columns | skew-adjusted fences stop long tails from flagging ordinary values (lognormal: 45 -> 4 flags); shared helper profiler.outlier_bounds used by quality and insights. |
 | Binary target detection | 2-unique boolean/categorical column whose name matches churn/attrition/target/… hints (any 2-unique column as fallback) | drives rate-based charts and KPIs. |
 | Main measure detection | numeric column whose name matches amount/price/revenue/sales… hints (largest cardinality wins) | drives KPIs and bar/line y-axes; both are overridable via CLI. |
 
@@ -162,3 +162,15 @@ Tableau-muted, viridis subset — `config/palettes.yaml` with WCAG contrast meta
   `clear_cache()` for tests.
 - 100% offline: the import scanner (`tests/test_offline.py`) forbids network modules in
   `engine/` and `scripts/`, and `analyze()` runs with `socket.socket` monkeypatched to raise.
+
+## 12. Week-2 Step-0 additions (rules)
+
+| Rule | Default | Reason |
+|---|---|---|
+| Top-3 diversity | distinct x column and distinct (x, y) pair for every chart when an alternative exists; role diversity only as tie-breaker in a 3-point score window | two charts about the same dimension answer the same question. |
+| Target rate by numeric bucket | quantile buckets (default 5, charts.target_rate_buckets) when a binary target exists and the numeric has >= 10 distinct values; scored with a real group test on the bucketed series | rate-vs-bucket shows the relationship a plain distribution hides. |
+| Histogram with binary target | data_fit capped at 0.5 | with a target, rate comparisons beat raw distributions. |
+| Share insights | suppressed on 2-unique columns (incl. the binary target majority class) and near-uniform splits (share_dominant_min 0.6 or gap >= share_min_gap 0.15) | majority-class share is trivial; 50/50 splits are not a story. |
+| Contrast check | text/label colors only (ChartConfig.text_color), WCAG ratio vs white, threshold 3.0; fills never flagged | light fills are fine; unreadable text is the real problem. |
+| Skew-adjusted outlier fence | log-scale IQR (skew-adjusted) when |skew| >= profiler.skew_high = 1.0; MAD fallback; shared by profiler + insights | fewer false outliers on skewed measures; consistent everywhere. |
+| Titles | rate charts "<Target> rate by <x>"; pies "<x> share of total" | titles name the actual quantity shown. |

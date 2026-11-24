@@ -170,3 +170,36 @@ def test_measure_prefers_clean_numeric_over_numeric_as_text():
     )
     p = profile(df)
     assert p["likely_measure"] == "MonthlyCharges"
+
+
+def test_skew_adjusted_fence_reduces_outliers_on_skewed_columns():
+    from engine.profiler import outlier_bounds
+
+    rng = np.random.default_rng(42)
+    skewed = pd.Series(rng.lognormal(5, 1, 500))
+    q1, q3 = skewed.quantile(0.25), skewed.quantile(0.75)
+    plain_hi = q3 + 1.5 * (q3 - q1)
+    lo, hi = outlier_bounds(skewed)
+    assert skewed.skew() > 1  # fixture is strongly right-skewed
+    assert hi > plain_hi, "skew-adjusted fence must sit above the plain IQR fence"
+    assert int((skewed > hi).sum()) < int((skewed > plain_hi).sum())
+
+
+def test_outlier_bounds_symmetric_data_unchanged():
+    from engine.profiler import outlier_bounds
+
+    rng = np.random.default_rng(42)
+    sym = pd.Series(rng.normal(50, 5, 500))
+    q1, q3 = sym.quantile(0.25), sym.quantile(0.75)
+    lo, hi = outlier_bounds(sym)
+    assert abs(lo - (q1 - 1.5 * (q3 - q1))) < 1e-9
+    assert abs(hi - (q3 + 1.5 * (q3 - q1))) < 1e-9
+
+
+def test_outlier_bounds_negative_skew_mirrored():
+    from engine.profiler import outlier_bounds
+
+    rng = np.random.default_rng(42)
+    neg = pd.Series(-rng.lognormal(5, 1, 500))
+    lo, hi = outlier_bounds(neg)
+    assert lo < hi and lo < neg.quantile(0.01)  # fence extends below the bulk

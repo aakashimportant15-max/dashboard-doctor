@@ -202,23 +202,60 @@ def _missing_concentration(df: pd.DataFrame, col: str) -> dict[str, Any] | None:
     return None
 
 
+def outlier_bounds(values: pd.Series, k: float | None = None) -> tuple[float, float]:
+    """Robust outlier fences.
+
+    Symmetric data: standard IQR fence. Strongly skewed data (|skew| >=
+    profiler.skew_high): log-scale IQR fence (log1p for positive skew, mirrored
+    for negative skew), which stops long tails from flagging ordinary values.
+    Zero-IQR columns fall back to a MAD fence. Never raises.
+    """
+    v = pd.to_numeric(values, errors="coerce").dropna()
+    v = v[np.isfinite(v)].astype(float)
+    if v.empty:
+        return (float("nan"), float("nan"))
+    k = float(_cfg("outlier_iqr_k", 1.5)) if k is None else float(k)
+    q1, q3 = float(v.quantile(0.25)), float(v.quantile(0.75))
+    iqr = q3 - q1
+    skew = float(v.skew()) if len(v) > 2 else 0.0
+    skew_high = float(_cfg("skew_high", 1.0))
+
+    def _mad_fence() -> tuple[float, float] | None:
+        mad = float((v - v.median()).abs().median())
+        if mad > 0:
+            return (float(v.median()) - 3 * mad, float(v.median()) + 3 * mad)
+        return None
+
+    if iqr > 0 and abs(skew) <= skew_high:
+        return (q1 - k * iqr, q3 + k * iqr)
+
+    if iqr > 0 and abs(skew) > skew_high:
+        # skew-adjusted: log-scale IQR
+        transformed = None
+        if skew > 0 and float(v.min()) > 0:
+            transformed = np.log1p(v)
+        elif skew < 0 and float(v.max()) < 0:
+            transformed = np.log1p(-v)  # mirrored; fences mapped back below
+        if transformed is not None:
+            tq1, tq3 = float(transformed.quantile(0.25)), float(transformed.quantile(0.75))
+            tiqr = tq3 - tq1
+            if tiqr > 0:
+                tlo, thi = tq1 - k * tiqr, tq3 + k * tiqr
+                if skew > 0:
+                    return (float(np.expm1(tlo)), float(np.expm1(thi)))
+                return (float(-np.expm1(thi)), float(-np.expm1(tlo)))
+
+    return _mad_fence() or (q1 - k * iqr, q3 + k * iqr)
+
+
 def _profile_numeric(series: pd.Series, name: str) -> dict[str, Any]:
     values = pd.to_numeric(series, errors="coerce").dropna()
     out: dict[str, Any] = {}
     if values.empty:
         return out
-    k = float(_cfg("outlier_iqr_k", 1.5))
     q1, q3 = float(values.quantile(0.25)), float(values.quantile(0.75))
     iqr = q3 - q1
-    lo, hi = q1 - k * iqr, q3 + k * iqr
-    if iqr == 0:
-        # fall back to z>3 vs median for constant-ish data
-        mad = float((values - values.median()).abs().median())
-        lo, hi = (
-            (float(values.median()) - 3 * mad, float(values.median()) + 3 * mad)
-            if mad
-            else (lo, hi)
-        )
+    lo, hi = outlier_bounds(values)
     # 0/1-style binary columns have no meaningful outliers
     if values.nunique() <= 2 and set(values.unique()) <= {0, 1}:
         outliers = 0

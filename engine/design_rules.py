@@ -72,9 +72,11 @@ def _red_green_only(colors: list[str]) -> bool:
 
 def _generated_title(config: ChartConfig, df: pd.DataFrame, meta: dict[str, Any]) -> str:
     if config.chart == "pie":
-        return f"Share by {config.x}"
+        return f"{config.x} share of total"
     if config.chart == "histogram":
         return f"Distribution of {config.x}"
+    if config.agg == "rate" and config.y and config.x:
+        return f"{config.y} rate by {config.x}"
     if config.y and config.x:
         return f"{config.y} by {config.x}"
     return config.title or "Chart"
@@ -209,26 +211,21 @@ def check_design(
             auto_fixable=True,
         )
 
-    # low text/background contrast from palette metadata (one consolidated warning)
-    palettes = settings.get_palettes()
-    info = palettes.get(config.palette, {})
-    contrasts = info.get("contrast_on_white", [])
+    # low text/background contrast applies to TEXT/LABEL colors only, never to
+    # bar/area fills (a light fill on white is a normal, readable design choice).
+    # When no explicit text_color is set, assume the theme default (dark text).
     threshold = float(_cfg("low_contrast_threshold", 3.0))
-    low = [
-        (color, ratio)
-        for color, ratio in zip(palette, contrasts, strict=False)
-        if ratio and ratio < threshold
-    ]
-    if low:
-        names = ", ".join(c for c, _ in low[:3])
-        add(
-            "low",
-            "low_contrast",
-            f"{len(low)} of {len(palette)} palette colors (e.g. {names}) have contrast "
-            f"below {threshold}:1 on white backgrounds.",
-            "Use these colors only on dark backgrounds or pick darker shades for text.",
-            auto_fixable=False,
-        )
+    if config.text_color:
+        ratio = contrast_ratio(config.text_color, "#FFFFFF")
+        if ratio < threshold:
+            add(
+                "low",
+                "low_contrast",
+                f"Text color {config.text_color} has contrast {ratio}:1 on white, "
+                f"below {threshold}:1; labels and titles would be hard to read.",
+                "Pick a darker text color (e.g. #1A1A1A) or render text on a dark band.",
+                auto_fixable=False,
+            )
 
     return checks
 

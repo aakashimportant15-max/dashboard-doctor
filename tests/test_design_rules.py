@@ -94,14 +94,16 @@ def test_contrast_ratio():
     assert contrast_ratio("#000000", "#000000") == 1.0
 
 
-def test_low_contrast_flagged():
-    from engine import settings
-
-    palettes = settings.get_palettes()
-    palettes["lowc"] = {"colors": ["#FFFF00"], "contrast_on_white": [1.5], "colorblind_safe": True}
+def test_low_contrast_text_color_only():
     df, meta = _df_and_meta()
-    warnings = check_design(_mk(palette="lowc"), df, meta)
-    assert any(w["rule"] == "low_contrast" for w in warnings)
+    # bar/area fills are never flagged, even for a light palette color
+    assert all(w["rule"] != "low_contrast" for w in check_design(_mk(), df, meta))
+    # a light TEXT color on white is flagged
+    warn = check_design(_mk(text_color="#FFFF00"), df, meta)
+    assert any(w["rule"] == "low_contrast" for w in warn)
+    # a dark text color is fine
+    ok = check_design(_mk(text_color="#1A1A1A"), df, meta)
+    assert all(w["rule"] != "low_contrast" for w in ok)
 
 
 def test_colorblind_safe_helper():

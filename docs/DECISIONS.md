@@ -187,3 +187,39 @@ general rule change recorded here.
 44. Renderer tests (34 new) run figures headlessly without kaleido; the offline
     AST scan automatically covers renderer.py (glob of engine/*.py), and a manual
     socket-blocked render check passes on all three sample datasets.
+
+## Week 2, real Step-0 cleanups (second pass)
+
+45. **Top-3 diversity hard constraint**: the selection now requires a distinct x
+    column (and a distinct (x, y) pair) for every subsequent chart whenever an
+    alternative exists; role diversity remains a tie-breaker inside a 3-point
+    score window. Telco no longer shows both the Contract bar and the Contract
+    pie - the pie gives way to rate bars on InternetService / PaymentMethod.
+46. **Target rate by numeric bucket** (new candidate): when a binary target
+    exists, each numeric column with >= 10 distinct values becomes a bar of
+    quantile buckets (Q1..Q5, configurable via charts.target_rate_buckets) with
+    the target rate per bucket, scored with a real group test on the bucketed
+    series. With a target present the histogram's data_fit is capped at 0.5
+    (rules stay in chart_rules, no case-specific exceptions), so target-based
+    charts rank above plain distributions.
+47. **Trivial Share insights suppressed on 2-value columns**: a binary column's
+    majority-class share is just 1 - the rate (already a KPI), so Share insights
+    skip every column with exactly 2 unique values, including the target.
+48. **Contrast warning applies to text/label colors only**: palette fills are
+    never flagged (a light fill on white is a normal design choice). The warning
+    now fires only when ChartConfig.text_color is set and its WCAG contrast on
+    white is below design.low_contrast_threshold; no explicit text color means
+    the theme default (dark) and no warning.
+49. **Skew-adjusted outlier fence** (profiler.outlier_bounds, shared with
+    insights): symmetric data keeps the plain 1.5*IQR fence; strongly skewed
+    data (|skew| >= profiler.skew_high = 1.0) switches to a log-scale IQR fence
+    (log1p for positive skew with min > 0, mirrored log1p for strictly negative
+    data), zero-IQR columns fall back to MAD. On a lognormal(5,1) sample this
+    cuts flagged "outliers" from 45 to 4; symmetric data is unchanged to the
+    ninth decimal. Both the quality penalty and the Outlier insight use the same
+    helper, so they can never disagree.
+50. **Titles**: binary-target rate charts are titled "<Target> rate by <x>"
+    ("Churn rate by Contract"); pies are titled "<x> share of total" ("Contract
+    share of total"). The design-rule title generator uses the same forms.
+51. Verified after the changes: benchmark stays 31 cases / top-1 100% / top-3
+    100% without any case-specific tuning; all 218 tests pass.

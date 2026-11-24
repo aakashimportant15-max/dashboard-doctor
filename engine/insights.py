@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from engine import cleaning, settings, stats_tests
+from engine import cleaning, profiler, settings, stats_tests
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,10 @@ def _share_insights(df: pd.DataFrame, meta: dict[str, Any]) -> list[dict[str, An
     dominant_min = float(_cfg("share_dominant_min", 0.6))
     for col, info in meta["columns"].items():
         if info["type"] not in ("categorical", "boolean") or info["unique"] < 2:
+            continue
+        # a 2-value column's majority share is trivial (it is just 1 - the rate);
+        # this includes the binary target's majority class
+        if info["unique"] == 2:
             continue
         counts = df[col].value_counts()
         if counts.empty or len(counts) < 2:
@@ -269,18 +273,9 @@ def _outlier_insights(
         values = pd.to_numeric(df[col], errors="coerce").dropna()
         if len(values) < 10:
             continue
-        q1, q3 = values.quantile(0.25), values.quantile(0.75)
-        iqr = q3 - q1
-        if iqr == 0:
-            mad = float((values - values.median()).abs().median())
-            if mad > 0:
-                hi = float(values.median()) + 3 * mad
-            elif values.nunique() > 1 and values.value_counts().iloc[0] / len(values) > 0.5:
-                hi = float(values.mode().iloc[0])  # mostly-constant column with real exceptions
-            else:
-                continue
-        else:
-            hi = q3 + k * iqr
+        lo, hi = profiler.outlier_bounds(values, k=k)
+        if hi != hi:  # NaN bounds
+            continue
         outliers = values[values > hi]
         if len(outliers) == 0:
             continue

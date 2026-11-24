@@ -25,6 +25,8 @@ class ChartConfig:
     filters: dict[str, Any] = field(default_factory=dict)
     y_axis_zero: bool = True
     trendline: bool = False
+    buckets: int | None = None
+    text_color: str | None = None
 
     CHART_TYPES = (
         "line",
@@ -65,6 +67,10 @@ class ChartConfig:
                 problems.append(f"filter for '{col}' must be a scalar value or a list")
         if self.trendline and self.chart not in ("scatter", "density"):
             problems.append("trendline is only valid for scatter charts")
+        if self.buckets is not None and self.buckets < 2:
+            problems.append("buckets must be >= 2")
+        if self.text_color is not None and not self.text_color.startswith("#"):
+            problems.append("text_color must be a hex color like '#RRGGBB'")
         return problems
 
     def to_json(self) -> str:

@@ -115,6 +115,7 @@ _DEFAULT_RULES: dict[str, Any] = {
         "density_row_threshold": 5000,
         "non_significant_penalty": 0.5,
         "target_rate_hint": "churn_rate",
+        "target_rate_buckets": 5,
     },
     "kpi": {"max_kpis": 4, "min_rows": 30},
     "insights": {
