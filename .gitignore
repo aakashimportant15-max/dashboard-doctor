@@ -16,3 +16,6 @@ reports/
 # OS junk
 Thumbs.db
 .DS_Store
+
+# Real user data - never commit (privacy-first)
+data/real/

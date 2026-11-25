@@ -411,3 +411,65 @@ def test_overview_shows_sample_note_after_large_upload():
     notes = [i.value for i in at.info if "row sample of" in i.value]
     assert notes, "expected the sampling note in Overview"
     assert "Analysed a 500-row sample of 6,000 rows" in notes[0]
+
+
+def test_customize_trendline_toggle_and_topn_slider():
+    at = _run_app()
+    _upload_telco(at)
+    chart0 = at.session_state[state.K_CONFIGS][0]
+    assert chart0["chart"] == "bar"  # telco top-1
+    # switch chart 1 to a scatter and switch the trendline on
+    at.selectbox(key="dd_type_0").select("scatter")
+    at.selectbox(key="dd_x_0").select("MonthlyCharges")
+    at.selectbox(key="dd_y_0").select("tenure")
+    at.checkbox(key="dd_trend_0").check().run()
+    at.button(key="dd_update_0").click().run()
+    updated = at.session_state[state.K_CONFIGS][0]
+    assert updated["chart"] == "scatter"
+    assert updated["trendline"] is True
+    # undo restores the original bar config (no trendline)
+    at.button(key="dd_undo").click().run()
+    assert at.session_state[state.K_CONFIGS][0]["trendline"] in (False, None)
+
+
+def test_customize_trendline_forced_off_for_non_scatter():
+    at = _run_app()
+    _upload_telco(at)
+    at.checkbox(key="dd_trend_0").check().run()  # chart 1 stays a bar
+    at.button(key="dd_update_0").click().run()
+    updated = at.session_state[state.K_CONFIGS][0]
+    assert updated["chart"] == "bar"
+    assert updated["trendline"] is False  # scatter-only: silently kept off
+
+
+def test_customize_topn_slider_sets_top_n():
+    at = _run_app()
+    _upload_telco(at)
+    at.slider(key="dd_topn_0").set_value(2)
+    at.button(key="dd_update_0").click().run()
+    updated = at.session_state[state.K_CONFIGS][0]
+    assert updated["top_n"] == 2
+    # 0 means "show all" -> None
+    at.slider(key="dd_topn_0").set_value(0)
+    at.button(key="dd_update_0").click().run()
+    assert at.session_state[state.K_CONFIGS][0]["top_n"] is None
+    # undo twice restores the original config exactly
+    at.button(key="dd_undo").click().run()
+    at.button(key="dd_undo").click().run()
+    assert at.session_state[state.K_CONFIGS][0]["top_n"] is None
+
+
+def test_topn_config_actually_limits_rendered_groups():
+    from engine import renderer
+    from engine.config_schema import ChartConfig
+
+    df = pd.DataFrame(
+        {
+            "Cat": [f"g{i}" for i in range(12)] * 50,
+            "Value": pd.Series(range(600), dtype=float),
+        }
+    )
+    cfg = ChartConfig(chart="bar", x="Cat", y="Value", agg="mean", top_n=3, sort="desc")
+    fig = renderer.render(df, cfg)
+    n_bars = sum(len(t.x) for t in fig.data if hasattr(t, "x"))
+    assert n_bars <= 4  # top-3 + "Others"

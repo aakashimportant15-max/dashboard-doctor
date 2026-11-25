@@ -87,6 +87,19 @@ def render() -> None:
         filter_col = st.selectbox("Filter column", ["(none)"] + columns, key=f"dd_fcol_{sel}")
         filter_vals = st.text_input("Filter values (comma-separated)", key=f"dd_fval_{sel}")
         new_title = st.text_input("Title", value=cfg.get("title") or "", key=f"dd_title_{sel}")
+        new_trendline = st.checkbox(
+            "Trendline (scatter charts only; drawn when |r| > 0.5)",
+            value=bool(cfg.get("trendline")),
+            key=f"dd_trend_{sel}",
+        )
+        new_top_n = st.slider(
+            "Top-N groups (0 = show all)",
+            min_value=0,
+            max_value=50,
+            value=int(cfg.get("top_n") or 0),
+            key=f"dd_topn_{sel}",
+            help="Keep only the N largest groups; the rest are re-aggregated into 'Others'.",
+        )
 
     if st.button("Update chart", key=f"dd_update_{sel}"):
         updated = dict(cfg)
@@ -105,6 +118,9 @@ def render() -> None:
             updated["filters"] = {filter_col: values}
         else:
             updated["filters"] = {}
+        # trendline is scatter-only (ChartConfig.validate rejects it elsewhere)
+        updated["trendline"] = bool(new_trendline and new_chart == "scatter")
+        updated["top_n"] = new_top_n if new_top_n >= 1 else None
         # config history: replace, snapshot for undo/redo
         new_configs = [dict(c) for c in configs]
         new_configs[sel] = updated
