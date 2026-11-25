@@ -1,0 +1,24 @@
+# Never bake real user data into the image
+data/real/
+data/messy/
+reports/
+
+# dev machinery
+.venv/
+.git/
+.gitignore
+__pycache__/
+**__pycache__/
+*.py[cod]
+.coverage
+.pytest_cache/
+.hypothesis/
+htmlcov/
+docs/
+benchmarks/results.md
+
+# scratch
+*.log
+Dockerfile
+.dockerignore
+docker-compose.yml

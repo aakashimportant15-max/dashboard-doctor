@@ -1,0 +1,12 @@
+# Pinned versions for the offline Docker image (python:3.11-slim).
+# All pins support Python 3.11; kaleido is pinned to 0.2.1 because it bundles
+# its own chromium and needs NO extra system packages in slim images.
+
+pandas==2.3.3
+numpy==2.2.6
+scipy==1.15.3
+plotly==5.24.1
+PyYAML==6.0.3
+openpyxl==3.1.5
+streamlit==1.67.0
+kaleido==0.2.1

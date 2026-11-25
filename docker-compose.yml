@@ -1,0 +1,27 @@
+# Dashboard Doctor — host port is bound to 127.0.0.1 ONLY (never 0.0.0.0 on
+# the host); data/real is never mounted into any container.
+
+services:
+  app:
+    build: .
+    image: dashboard-doctor:latest
+    ports:
+      - "127.0.0.1:8501:8501"   # host loopback -> container 0.0.0.0:8501
+    restart: unless-stopped
+    # no volumes: the image is self-contained and fully offline
+
+  # Development profile: bind-mount the source so edits show without a
+  # rebuild. Start with:  docker compose --profile dev up --build
+  # Still no data/real mount — ever.
+  dev:
+    image: dashboard-doctor:latest
+    build: .
+    profiles: ["dev"]
+    ports:
+      - "127.0.0.1:8502:8501"
+    volumes:
+      - ./app:/app/app:ro
+      - ./engine:/app/engine:ro
+      - ./config:/app/config:ro
+      - ./.streamlit:/app/.streamlit:ro
+    restart: unless-stopped
