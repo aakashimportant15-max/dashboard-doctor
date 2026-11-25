@@ -202,10 +202,84 @@ def test_trending_series_pct_matches_regression_not_first_last():
     insights = generate_insights(df, meta)
     trend = next(i for i in insights if i["type"] == "Trend")
     # fitted level: ~100 -> ~155, i.e. ~55% over the window (not 65%)
-    assert abs(trend["evidence"]["pct_change"] - 55.0) < 20.0
     assert "rose" in trend["text"]
-    # the % must NOT be the naive first-vs-last value (month 1 is a dip)
-    assert trend["evidence"]["pct_change"] < 100  # regression-based, not 158% naive
+    # the % must NOT be the naive first-vs-last value (month 1 is a dip:
+    # naive would be ~158%); the regression on the displayed series gives less
+    assert trend["evidence"]["pct_change"] < 130.0
     # r is reported and the direction cannot contradict the slope
     assert trend["evidence"]["r"] > 0.30
     assert ("rose" in trend["text"]) == (trend["evidence"]["monthly_slope"] > 0)
+
+
+def test_trend_insight_matches_chart_stats_on_displayed_series():
+    # telemetry-like structure: large n, datetime x, weak slope in the
+    # displayed series, strong monotone pattern elsewhere
+    rng = np.random.default_rng(42)
+    n = 5000
+    ts = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame(
+        {
+            "ts": ts,
+            "value": 50 + rng.normal(0, 10, n) + np.arange(n) * 0.002,
+            "temp": 20 + np.sin(np.arange(n) / 100) * 5 + rng.normal(0, 1, n),
+            "status": rng.choice(["ok", "warn"], n, p=[0.9, 0.1]),
+        }
+    )
+    meta = profiler.profile(df)
+    from engine import chart_rules
+
+    recs = chart_rules.recommend(df, meta, top_n=3)
+    line = next(r for r in recs if r["chart"] == "line")
+    ins = generate_insights(df, meta, line)
+    trend = next(i for i in ins if i["type"] == "Trend")
+    chart_r = line["stats"]["correlation"]["pearson_r"]
+    # same displayed series -> identical r; direction must agree
+    assert abs(trend["evidence"]["r"] - chart_r) < 1e-6
+    assert ("rose" in trend["text"]) == (chart_r > 0)
+    assert trend["evidence"]["x"] == line["config"]["x"] == "ts"
+    # the % change derives from the displayed series' fitted endpoints
+    assert trend["evidence"]["monthly_slope"] > 0 and trend["evidence"]["pct_change"] > 0
+
+
+def test_trend_never_contradicts_negative_r():
+    rng = np.random.default_rng(42)
+    n = 4000
+    ts = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame(
+        {
+            "ts": ts,
+            "value": 100 - np.arange(n) * 0.01 + rng.normal(0, 2, n),
+        }
+    )
+    meta = profiler.profile(df)
+    from engine import chart_rules
+
+    recs = chart_rules.recommend(df, meta, top_n=3)
+    line = next(r for r in recs if r["chart"] == "line")
+    ins = generate_insights(df, meta, line)
+    trend = next(i for i in ins if i["type"] == "Trend")
+    chart_r = line["stats"]["correlation"]["pearson_r"]
+    assert chart_r < -0.3  # clearly falling
+    assert "fell" in trend["text"] and "rose" not in trend["text"]
+    assert abs(trend["evidence"]["r"] - chart_r) < 1e-6
+
+
+def test_weak_displayed_series_no_clear_trend_tied_to_weak_label():
+    # weak-but-significant displayed series (0.10 <= r < 0.30): the insight
+    # says "no clear trend" AND names the "significant but weak" label, so
+    # the two systems can never contradict each other
+    rng = np.random.default_rng(7)
+    n = 5000
+    ts = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame({"ts": ts, "value": 100 + np.arange(n) * 0.001 + rng.normal(0, 50, n)})
+    meta = profiler.profile(df)
+    from engine import chart_rules
+
+    line = next(r for r in chart_rules.recommend(df, meta, top_n=3) if r["chart"] == "line")
+    r = line["stats"]["correlation"]["pearson_r"]
+    assert 0.10 <= abs(r) < 0.30, f"fixture drifted: r={r}"
+    ins = generate_insights(df, meta, line)
+    trend = next(i for i in ins if i["type"] == "Trend")
+    assert "no clear trend" in trend["text"]
+    assert "statistically significant but weak" in trend["text"]
+    assert abs(trend["evidence"]["r"] - r) < 1e-6

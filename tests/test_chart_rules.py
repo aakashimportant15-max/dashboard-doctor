@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from engine import profiler
+from engine import profiler, settings
 from engine.chart_rules import recommend
 from engine.config_schema import ChartConfig
 
@@ -436,3 +436,70 @@ def test_top3_at_most_one_relationship_chart_per_correlated_family():
     # the remaining slots must be comparison/distribution/share, not more relationships
     others = [r for r in recs if r not in rel]
     assert all(r["role"] in ("comparison", "distribution", "share", "trend") for r in others)
+
+
+def test_top3_at_most_two_relationship_charts():
+    # two strongly-correlated numeric pairs plus a cat x cat heatmap: the
+    # top-3 must contain at most 2 relationship-role charts
+    rng = np.random.default_rng(42)
+    n = 2000
+    a = rng.normal(0, 1, n)
+    b = a * 2 + rng.normal(0, 0.05, n)
+    c = rng.normal(0, 1, n)
+    d = c * 2 + rng.normal(0, 0.05, n)
+    cat1 = rng.choice(["P", "Q"], n)
+    cat2 = np.where(
+        (cat1 == "P") & (rng.random(n) < 0.7), "yes", np.where(cat1 == "P", "no", "yes")
+    )
+    df = pd.DataFrame(
+        {
+            "A": a.round(4),
+            "B": b.round(4),
+            "C": c.round(4),
+            "D": d.round(4),
+            "Flag": cat1,
+            "Outcome": cat2,
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=3)
+    rel = [r for r in recs if r["role"] == "relationship"]
+    assert (
+        len(rel) <= 2
+    ), f"3 relationship charts in top-3: {[(r['chart'], r['x'], r['y']) for r in rel]}"
+
+
+def test_relationship_cap_prefers_comparison_distribution_or_trend_in_window():
+    rng = np.random.default_rng(42)
+    n = 2000
+    a = rng.normal(0, 1, n)
+    b = a * 2 + rng.normal(0, 0.05, n)
+    c = rng.normal(0, 1, n)
+    d = c * 2 + rng.normal(0, 0.05, n)
+    tier = rng.choice(["L", "M", "H"], n, p=[0.5, 0.3, 0.2])
+    churn = np.where(rng.binomial(1, np.where(tier == "H", 0.6, 0.1)) == 1, "Yes", "No")
+    df = pd.DataFrame(
+        {
+            "A": a.round(4),
+            "B": b.round(4),
+            "C": c.round(4),
+            "D": d.round(4),
+            "Tier": tier,
+            "Churn": churn,
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=3)
+    rel = [r for r in recs if r["role"] == "relationship"]
+    others = [r for r in recs if r["role"] != "relationship"]
+    if len(rel) < 3 and others:
+        # a non-relationship chart made the cut: it must be within the
+        # configured role-window margin of the best excluded relationship one
+        assert int(settings.get("role_window", 3, section="charts")) >= 0
+        for o in others:
+            assert (
+                o["score"]
+                >= max((r["score"] for r in rel), default=0)
+                - int(settings.get("role_window", 3, section="charts"))
+                - 0.51
+            )

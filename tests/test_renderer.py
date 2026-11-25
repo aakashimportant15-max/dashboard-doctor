@@ -203,6 +203,7 @@ def _big_frame(n: int = 500_000) -> pd.DataFrame:
     return df
 
 
+@pytest.mark.slow
 def test_line_downsamples_to_time_bins_on_big_frames():
     df = _big_frame()
     cfg = ChartConfig(chart="line", x="ts", y="value", agg="mean", y_axis_zero=False)
@@ -212,6 +213,7 @@ def test_line_downsamples_to_time_bins_on_big_frames():
     assert points <= max_bins + 2, f"line kept {points} points (limit {max_bins})"
 
 
+@pytest.mark.slow
 def test_scatter_deterministic_sample_on_big_frames():
     df = _big_frame(60_000)
     cfg = ChartConfig(chart="scatter", x="value", y="temp", y_axis_zero=False)
@@ -224,6 +226,7 @@ def test_scatter_deterministic_sample_on_big_frames():
     np.testing.assert_array_equal(fig1.data[0].x, fig2.data[0].x)
 
 
+@pytest.mark.slow
 def test_density_pre_binned_on_big_frames():
     df = _big_frame()
     cfg = ChartConfig(chart="density", x="value", y="temp")
@@ -232,6 +235,7 @@ def test_density_pre_binned_on_big_frames():
     assert cells <= 60 * 60, f"density grid too large: {cells} cells"
 
 
+@pytest.mark.slow
 def test_histogram_pre_binned_on_big_frames():
     df = _big_frame()
     cfg = ChartConfig(chart="histogram", x="value")
@@ -241,6 +245,7 @@ def test_histogram_pre_binned_on_big_frames():
     assert bars <= bins + 1
 
 
+@pytest.mark.slow
 def test_export_html_under_5mb_for_500k_rows():
     from app import state
 

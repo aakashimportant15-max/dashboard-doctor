@@ -17,6 +17,8 @@ import pytest
 from engine import settings
 from engine.loader import load_file
 
+pytestmark = pytest.mark.slow  # ~150 MB synthetic CSV + tracemalloc
+
 try:
     import tracemalloc as _tm  # noqa: F401
 

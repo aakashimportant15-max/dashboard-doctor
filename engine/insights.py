@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from engine import cleaning, profiler, settings, stats_tests
+from engine import profiler, settings, stats_tests
 
 logger = logging.getLogger(__name__)
 
@@ -62,41 +62,61 @@ def _insight(
 
 
 def _trend_insights(
-    df: pd.DataFrame, meta: dict[str, Any], measure: str | None
+    df: pd.DataFrame,
+    meta: dict[str, Any],
+    measure: str | None,
+    chart_cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """Trend insight computed on the SAME series the chart displays.
+
+    `chart_cfg` (x/y/agg of the line chart) makes the insight use exactly the
+    chart's aggregation and time bins; without it the detected measure over
+    the first datetime is used with the same binning. Slope and r therefore
+    always agree with the chart's own stats.
+    """
     out: list[dict[str, Any]] = []
     if not measure or meta["dataset"]["rows"] < int(_cfg("min_rows", 30)):
         return out
     date_cols = [c for c, i in meta["columns"].items() if i["type"] == "datetime"]
     if not date_cols:
         return out
-    parsed, share = cleaning.parse_dates_safe(df[date_cols[0]])
-    if share <= 0.5:
+    dt_col, agg = date_cols[0], "mean"
+    if chart_cfg and chart_cfg.get("x"):
+        dt_col = str(chart_cfg["x"])
+        agg = chart_cfg.get("agg") or "mean"
+    try:
+        from engine import chart_data
+
+        series = chart_data.display_series(df, dt_col, measure, agg)
+    except Exception as exc:  # invalid config: no trend claim rather than a wrong one
+        logger.debug("trend series error: %s", exc)
         return out
-    values = pd.to_numeric(df[measure], errors="coerce")
-    per = pd.DataFrame({"period": parsed.dt.to_period("M"), "v": values}).dropna()
-    monthly = per.groupby("period")["v"].sum()
-    if len(monthly) < 3:
+    if len(series) < 3:
         return out
-    x = np.arange(len(monthly))
-    slope, intercept = (float(v) for v in np.polyfit(x, monthly.values.astype(float), 1))
-    sig_test = stats_tests.correlation(pd.Series(x), pd.Series(monthly.values))
+    x = np.arange(len(series))
+    slope, intercept = (float(v) for v in np.polyfit(x, series[measure].to_numpy(float), 1))
+    sig_test = stats_tests.correlation(pd.Series(x), pd.Series(series[measure].to_numpy(float)))
     r = float(sig_test.get("pearson_r", 0.0)) if sig_test.get("valid") else 0.0
-    # rules threshold: below this |r| there is NO clear trend - never emit a
-    # first-vs-last % change that the overall regression contradicts
     min_r = float(_cfg("trend_min_abs_r", 0.30))
+    weak_r = float(settings.get("corr_weak", 0.10, section="stats"))
     fitted_first = intercept
-    fitted_last = slope * (len(monthly) - 1) + intercept
+    fitted_last = slope * (len(series) - 1) + intercept
     if not sig_test.get("valid") or abs(r) < min_r:
+        weak_note = (
+            " (statistically significant but weak)"
+            if sig_test.get("valid") and abs(r) >= weak_r
+            else ""
+        )
         out.append(
             _insight(
                 "Trend",
-                f"'{measure}' shows no clear trend over {monthly.index[0]} to "
-                f"{monthly.index[-1]} (|r|={abs(r):.2f}, below {min_r:g}).",
+                f"'{measure}' shows no clear trend over {series[dt_col].iloc[0]} to "
+                f"{series[dt_col].iloc[-1]} (|r|={abs(r):.2f}, below {min_r:g}){weak_note}.",
                 {
                     "column": measure,
-                    "first_period": str(monthly.index[0]),
-                    "last_period": str(monthly.index[-1]),
+                    "x": dt_col,
+                    "first_period": str(series[dt_col].iloc[0]),
+                    "last_period": str(series[dt_col].iloc[-1]),
                     "monthly_slope": round(slope, 2),
                     "r": round(r, 4),
                     "min_abs_r": min_r,
@@ -110,7 +130,7 @@ def _trend_insights(
             )
         )
         return out
-    denom = abs(fitted_first) or (float(np.abs(monthly.values.astype(float)).mean()) or 1.0)
+    denom = abs(fitted_first) or (float(np.abs(series[measure].to_numpy(float)).mean()) or 1.0)
     total_pct = (fitted_last - fitted_first) / denom * 100.0
     if abs(total_pct) < 1:
         return out
@@ -118,12 +138,13 @@ def _trend_insights(
         _insight(
             "Trend",
             f"'{measure}' {'rose' if total_pct > 0 else 'fell'} by "
-            f"{abs(total_pct):.1f}% over {monthly.index[0]} to {monthly.index[-1]} "
+            f"{abs(total_pct):.1f}% over {series[dt_col].iloc[0]} to {series[dt_col].iloc[-1]} "
             f"(linear trend, r={r:.2f}).",
             {
                 "column": measure,
-                "first_period": str(monthly.index[0]),
-                "last_period": str(monthly.index[-1]),
+                "x": dt_col,
+                "first_period": str(series[dt_col].iloc[0]),
+                "last_period": str(series[dt_col].iloc[-1]),
                 "pct_change": round(float(total_pct), 1),
                 "monthly_slope": round(slope, 2),
                 "r": round(r, 4),
@@ -349,8 +370,13 @@ def generate_insights(
     target = meta.get("likely_target")
     measure = meta.get("likely_measure")
     insights: list[dict[str, Any]] = []
+    cfg = None
+    if chart_config is not None:
+        c = chart_config.get("config") or {}
+        if c.get("x"):
+            cfg = {"x": c["x"], "y": c.get("y"), "agg": c.get("agg") or "mean"}
     try:
-        insights.extend(_trend_insights(df, meta, measure))
+        insights.extend(_trend_insights(df, meta, measure, chart_cfg=cfg))
         insights.extend(_share_insights(df, meta))
         insights.extend(_gap_insights(df, meta, target, measure))
         insights.extend(_correlation_insights(df, meta, measure))
@@ -366,4 +392,10 @@ def generate_insights(
             ranked = [i for i in ranked if _insight_columns(i) & chart_cols]
         else:
             ranked = []
+        # a Trend insight only belongs to charts whose x IS the datetime
+        # column - never to scatter/density charts with a non-time x
+        dt_cols = {c for c, i in meta["columns"].items() if i["type"] == "datetime"}
+        chart_x = (chart_config.get("config") or {}).get("x") or chart_config.get("x")
+        if chart_x not in dt_cols:
+            ranked = [i for i in ranked if i["type"] != "Trend"]
     return ranked

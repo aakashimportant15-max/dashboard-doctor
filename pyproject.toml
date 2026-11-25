@@ -15,6 +15,9 @@ target-version = ["py311"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+    "slow: heavy AppTest / 500k-row / large-file tests (deselect with '-m \"not slow\"' for quick runs; plain pytest still runs everything)",
+]
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",

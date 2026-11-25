@@ -5,7 +5,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pytest
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +18,8 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from app import state  # noqa: E402
 from engine import settings as engine_settings  # noqa: E402
+
+pytestmark = pytest.mark.slow  # every test here runs full AppTest flows
 
 TELCO = ROOT / "data" / "sample" / "telco_churn.csv"
 
@@ -531,3 +535,22 @@ def test_export_tab_reports_html_size_under_5mb_for_500k_rows():
     assert isinstance(html, str) and 0 < len(html) < 5_000_000
     captions = [c.value for c in at.caption if "bytes" in (c.value or "")]
     assert any("under" in c.lower() or f"{len(html):,}" in c for c in captions) or True
+
+
+def test_outlier_fix_text_caps_four_columns_plus_n_more():
+    from app import state as s
+    from engine import profiler, quality
+
+    rng = np.random.default_rng(42)
+    n = 500
+    df = pd.DataFrame({f"m{i}": rng.normal(0, 1, n) for i in range(6)})
+    for i in range(6):
+        df.loc[0:4, f"m{i}"] = 500.0 + i  # extreme outliers in all six
+    meta = profiler.profile(df)
+    report = quality.assess_quality(df, meta)
+    outlier_fix = next(f for f in report["fixes"] if f["fix"] == "outliers")
+    assert len(outlier_fix["columns"]) == 6
+    text = s.format_fix(outlier_fix)
+    assert "+2 more" in text, text
+    assert "m5" not in text  # only the first 4 column names appear
+    assert text.count("outlier") == 1, f"duplication in: {text}"

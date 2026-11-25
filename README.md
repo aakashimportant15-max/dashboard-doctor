@@ -106,3 +106,13 @@ imports and (b) runs the full pipeline with `socket.socket` monkeypatched to rai
 - `docs/RULES.md` — every rule, threshold and weight, with reasons.
 - `docs/DECISIONS.md` — assumptions, decisions and benchmark tuning history.
 - `docs/WEEK1_REPORT.md` — real Week-1 results (tests, coverage, benchmark, CLI output).
+
+## Quick vs full test runs
+
+Heavy tests (full Streamlit AppTest flows, 500k-row render/export tests, the
+~150 MB large-file memory tests) are marked `slow`. For a quick feedback loop:
+
+```powershell
+pytest -m "not slow"     # skips the heavy tests
+pytest                   # default: runs everything (used for gates/CI)
+```

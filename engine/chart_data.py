@@ -149,3 +149,61 @@ def prepare_chart_data(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> p
     if cfg.sort:
         grouped = grouped.sort_values(y, ascending=(cfg.sort == "asc"))
     return grouped.reset_index(drop=True)
+
+
+def bin_line_data(
+    data: pd.DataFrame, x: str, y: str, agg: str | None, max_bins: int
+) -> pd.DataFrame:
+    """Aggregate a prepared line series into at most max_bins x-bins.
+
+    Datetime x: resample with the finest unit that fits; numeric x: quantile
+    buckets. Same function the renderer uses, so the trend insight and the
+    chart always describe the SAME displayed series.
+    """
+    if not max_bins or len(data) <= max_bins or x not in data.columns or y not in data.columns:
+        return data
+    func = agg if agg in ("sum", "count", "mean", "max", "min", "median") else "mean"
+    xv = data[x]
+    if np.issubdtype(xv.dtype, np.datetime64):
+        span = xv.max() - xv.min()
+        seconds = max(1, int(span.total_seconds()))
+        freq = next(
+            (
+                unit
+                for unit, s in (("h", 3600), ("D", 86400), ("W", 604800), ("ME", 2592000))
+                if seconds / s <= max_bins
+            ),
+            "QE",
+        )
+        binned = data.set_index(x).resample(freq).agg({y: func})
+    else:
+        numeric = pd.to_numeric(xv, errors="coerce")
+        ok = numeric.notna()
+        if ok.sum() < 3:
+            return data
+        buckets = pd.qcut(numeric[ok], q=min(max_bins, max(2, int(ok.sum()))), duplicates="drop")
+        binned = data.loc[ok].groupby(buckets, observed=True)[y].agg(func).reset_index()
+    binned.columns = [str(c) for c in binned.columns]
+    if x not in binned.columns and x in [str(c) for c in binned.index.names]:
+        binned = binned.reset_index()
+    if x in binned.columns and y in binned.columns:
+        return binned[[x, y]]
+    return data
+
+
+def display_series(
+    df: pd.DataFrame,
+    x: str,
+    y: str,
+    agg: str | None,
+    max_bins: int | None = None,
+) -> pd.DataFrame:
+    """The series a line/trend chart actually displays: per-x aggregation plus
+    at most `max_bins` time bins (defaults to renderer.line_bins)."""
+    from engine import settings
+
+    if max_bins is None:
+        max_bins = int(settings.get("line_bins", 500, section="renderer"))
+    cfg = ChartConfig(chart="line", x=x, y=y, agg=agg if agg else "mean")
+    data = prepare_chart_data(df, cfg)
+    return bin_line_data(data, x, y, cfg.agg, max_bins)

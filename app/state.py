@@ -338,14 +338,17 @@ def format_fix(fix: dict[str, Any]) -> str:
     col_names = [str(c) for c in columns] if isinstance(columns, (list, tuple)) else []
     d_low = detail.lower()
     if col_names and all(c.lower() in d_low for c in col_names):
-        # the detail already carries the columns - never say them twice
+        # the detail already carries the columns - never say them twice,
+        # and still cap the list at 4 names + "+N more"
         lead = detail
         for prefix in (f"{name} in:", f"{name}:"):
             if lead.lower().startswith(prefix.lower()):
                 lead = lead[len(prefix) :].strip()
                 break
         if lead != detail:
-            return f"{name}: {lead}{points}"
+            shown = col_names[:4]
+            more = f" (+{len(col_names) - 4} more)" if len(col_names) > 4 else ""
+            return f"{name}: {', '.join(shown)}{more}{points}"
         return f"{name}: {detail}{points}"
     cols = ""
     if col_names:

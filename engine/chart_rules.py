@@ -7,7 +7,7 @@ from typing import Any
 
 import pandas as pd
 
-from engine import settings, stats_tests
+from engine import chart_data, settings, stats_tests
 from engine.config_schema import ChartConfig, config_from_recommendation
 
 logger = logging.getLogger(__name__)
@@ -286,17 +286,18 @@ def recommend(
         for num in line_numerics:
             if num == dt:
                 continue
-            # insight: correlate the measure with its time order
-            parsed = pd.to_datetime(df[dt], errors="coerce")
-            time_num = pd.DataFrame(
-                {"t": parsed, "v": pd.to_numeric(df[num], errors="coerce")}
-            ).dropna()
-            if len(time_num) > 3:
-                time_num = time_num.sort_values("t")
-                corr = stats_tests.correlation(
-                    pd.Series(range(len(time_num))), time_num["v"].reset_index(drop=True)
-                )
-            else:
+            # stats come from the SAME series the chart displays (per-x
+            # aggregation + the renderer's time bins), so the trend insight
+            # and the chart's stats can never disagree
+            try:
+                series = chart_data.display_series(df, dt, num, "mean")
+                if len(series) > 3:
+                    corr = stats_tests.correlation(
+                        pd.Series(range(len(series))), series[num].reset_index(drop=True)
+                    )
+                else:
+                    corr = {"valid": False}
+            except Exception:
                 corr = {"valid": False}
             stats = {"correlation": corr}
             add(

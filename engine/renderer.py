@@ -17,7 +17,7 @@ import plotly.graph_objects as go
 from scipy import stats as scipy_stats
 
 from engine import design_rules
-from engine.chart_data import prepare_chart_data
+from engine.chart_data import bin_line_data, prepare_chart_data
 from engine.config_schema import ChartConfig
 
 logger = logging.getLogger(__name__)
@@ -45,62 +45,13 @@ def _limit_for_plot(data: pd.DataFrame, cfg: ChartConfig) -> pd.DataFrame:
     """
     max_points = _rmax("max_plot_points", 5000)
     if cfg.chart == "line" and len(data) > _rmax("line_bins", 500) and cfg.y:
-        return _bin_line(data, cfg, _rmax("line_bins", 500))
+        return bin_line_data(data, cfg.x, cfg.y, cfg.agg, _rmax("line_bins", 500))
     if cfg.chart in ("scatter", "box") and len(data) > max_points:
         return data.sample(n=max_points, random_state=int(_rmax("sample_seed", 42))).reset_index(
             drop=True
         )
     if cfg.chart == "histogram" and len(data) > _rmax("hist_direct_rows", 20000) and cfg.x:
         return _prebin_histogram(data, cfg, _rmax("hist_bins", 64))
-    return data
-
-
-def _bin_line(data: pd.DataFrame, cfg: ChartConfig, max_bins: int) -> pd.DataFrame:
-    """Aggregate a long series into at most max_bins x-bins (mean/sum per agg)."""
-    xv = data[cfg.x]
-    if np.issubdtype(xv.dtype, np.datetime64):
-        span = xv.max() - xv.min()
-        seconds = max(1, int(span.total_seconds()))
-        freq = next(
-            (
-                unit
-                for unit, s in (("h", 3600), ("D", 86400), ("W", 604800), ("ME", 2592000))
-                if seconds / s <= max_bins
-            ),
-            "QE",
-        )
-        binned = (
-            data.set_index(cfg.x)
-            .resample(freq)
-            .agg(
-                {
-                    cfg.y: (
-                        cfg.agg
-                        if cfg.agg in ("sum", "count", "mean", "max", "min", "median")
-                        else "mean"
-                    )
-                }
-            )
-        )
-    else:
-        numeric = pd.to_numeric(xv, errors="coerce")
-        ok = numeric.notna()
-        if ok.sum() < 3:
-            return data
-        buckets = pd.qcut(numeric[ok], q=min(max_bins, max(2, int(ok.sum()))), duplicates="drop")
-        grouped = (
-            data.loc[ok]
-            .groupby(buckets, observed=True)[cfg.y]
-            .agg(cfg.agg if cfg.agg in ("sum", "count", "mean", "max", "min", "median") else "mean")
-            .reset_index()
-        )
-        binned = grouped
-    binned.columns = [str(c) for c in binned.columns]
-    if cfg.x not in binned.columns and cfg.x in [str(c) for c in binned.index.names]:
-        binned = binned.reset_index()
-    # keep the expected [x, y] layout for px.line
-    if cfg.x in binned.columns and cfg.y in binned.columns:
-        return binned[[cfg.x, cfg.y]]
     return data
 
 
