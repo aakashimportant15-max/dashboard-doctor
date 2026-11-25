@@ -56,7 +56,7 @@ def _target_rate(df: pd.DataFrame, cat: str, target: str) -> pd.Series | None:
                 for uniq in t.dropna().unique()
             }
             num = t.map(mapping)
-        grouped = num.groupby(df[cat]).mean()
+        grouped = num.groupby(df[cat], observed=True).mean()
         return grouped
     return None
 
@@ -691,6 +691,16 @@ def recommend(
         if family_ok:
             fresh = family_ok
         best = fresh[0]
+        # variety rule: once two relationship charts (density/scatter) are
+        # already selected, give the remaining slot to the best
+        # comparison/distribution/trend candidate when it scores within
+        # `role_variety_margin` of the current best
+        rel_count = sum(1 for x in chosen if x["role"] == "relationship")
+        if rel_count >= 2:
+            margin = float(_cfg("role_variety_margin", 3.0))
+            nonrel = [c for c in fresh if c["role"] in ("comparison", "distribution", "trend")]
+            if nonrel and nonrel[0]["score"] >= best["score"] - margin:
+                best = nonrel[0]
         # within a small score window, prefer an unused role - trend,
         # distribution and relationship charts beat another share view on a tie
         window = [c for c in fresh if c["score"] >= best["score"] - 3]

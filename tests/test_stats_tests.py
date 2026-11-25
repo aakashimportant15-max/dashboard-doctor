@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -125,3 +127,40 @@ def test_format_p_value_normal():
 
 def test_format_p_value_none():
     assert stats_tests.format_p_value(None) == "p unknown"
+
+
+def test_no_futurewarning_from_groupby_observed():
+    # pandas >= 2 warns 'The default of observed=False is deprecated' when a
+    # categorical grouper omits observed=; every groupby in the engine must
+    # pass observed=True so the FutureWarning can never appear again
+    rng = np.random.default_rng(42)
+    n = 300
+    cat = pd.Series(pd.Categorical(rng.choice(["A", "B", "C"], n), ordered=False))
+    num = pd.Series(rng.normal(0, 1, n))
+    binary = pd.Series(np.where(rng.binomial(1, 0.3, n) == 1, "Yes", "No"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        res = stats_tests.group_difference(cat, num)
+        assert res.get("valid") or res  # ran without raising
+        from engine import chart_rules, insights, profiler
+
+        df = pd.DataFrame(
+            {
+                "Cat": cat,
+                "Num": num,
+                "Flag": binary,
+                "Value": rng.gamma(3, 10, n).round(2),
+            }
+        )
+        meta = profiler.profile(df)
+        for rec in chart_rules.recommend(df, meta, top_n=3):
+            insights.generate_insights(df, meta, rec)
+        from engine.chart_data import prepare_chart_data
+        from engine.config_schema import ChartConfig
+
+        for cfg_dict in (
+            {"chart": "bar", "x": "Cat", "y": "Value", "agg": "mean"},
+            {"chart": "pie", "x": "Cat", "y": "Value", "agg": "sum"},
+            {"chart": "heatmap", "x": "Cat", "y": "Flag"},
+        ):
+            prepare_chart_data(df, ChartConfig.from_dict(cfg_dict))

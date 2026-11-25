@@ -81,6 +81,8 @@ charts:
   corr_family_threshold: 0.90     # |r| above which two numeric columns count as the same family
   corr_meaningful_gap: 0.15       # a second relationship chart needs this much more |r|
   max_same_type: 2                 # at most N charts of the same type in the top-3
+  role_variety_margin: 3.0        # after 2 relationship charts, a comparison/distribution/
+                                   # trend candidate within this margin wins the last slot
   target_rate_hint: churn_rate     # label for binary-target rate aggregations
 
 kpi:
@@ -94,6 +96,7 @@ insights:
   share_dominant_min: 0.6          # ...unless the top share itself is at least this
   gap_ratio: 1.5                   # top group vs bottom group ratio for Gap insight
   trend_min_abs_r: 0.30            # below this |r| a monthly series has "no clear trend"
+  trend_slight_pct: 5.0            # |r| passes but fitted change < this % => "slight ..."
   outlier_iqr_k: 1.5
   max_insights: 8
 

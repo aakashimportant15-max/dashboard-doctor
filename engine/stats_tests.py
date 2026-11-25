@@ -72,7 +72,9 @@ def group_difference(categorical: pd.Series, numeric: pd.Series) -> dict[str, An
     df = pd.DataFrame({"g": categorical, "v": pd.to_numeric(numeric, errors="coerce")}).dropna()
     min_size = int(_cfg("min_group_size", 2))
     max_groups = int(_cfg("max_groups", 25))
-    groups = [g["v"].values for _, g in df.groupby("g") if len(g["v"].dropna()) >= min_size]
+    groups = [
+        g["v"].values for _, g in df.groupby("g", observed=True) if len(g["v"].dropna()) >= min_size
+    ]
     groups = [g for g in groups if len(g) >= min_size]
     if len(groups) < 2:
         return _invalid("fewer than 2 groups with enough data")

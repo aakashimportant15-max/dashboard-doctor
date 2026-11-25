@@ -129,7 +129,7 @@ def prepare_chart_data(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> p
 
     func = _agg_callable(agg) if agg else "mean"
     if x is not None:
-        grouped = data.groupby(x, as_index=False, dropna=False)[y].agg(func)
+        grouped = data.groupby(x, as_index=False, dropna=False, observed=True)[y].agg(func)
     else:
         raise ValueError(f"'{cfg.chart}' needs an x column")
 
@@ -140,7 +140,7 @@ def prepare_chart_data(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> p
         if not rest.empty:
             rest = rest.copy()
             rest[x] = _OTHERS_LABEL
-            others = rest.groupby(x, as_index=False, dropna=False)[y].agg(func)
+            others = rest.groupby(x, as_index=False, dropna=False, observed=True)[y].agg(func)
             grouped = pd.concat([top, others], ignore_index=True)
         else:
             grouped = top

@@ -17,6 +17,15 @@ def _cfg(key: str, default: Any) -> Any:
     return settings.get(key, default, section="insights")
 
 
+def _fmt_period(value: Any) -> str:
+    """Dates render date-only ('2024-01-07'); never a midnight '00:00:00'."""
+    try:
+        ts = pd.Timestamp(value)
+        return ts.strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _binary(series: pd.Series) -> bool:
     uniq = series.dropna().unique()
     if len(uniq) != 2:
@@ -98,9 +107,12 @@ def _trend_insights(
     sig_test = stats_tests.correlation(pd.Series(x), pd.Series(series[measure].to_numpy(float)))
     r = float(sig_test.get("pearson_r", 0.0)) if sig_test.get("valid") else 0.0
     min_r = float(_cfg("trend_min_abs_r", 0.30))
+    slight_pct = float(_cfg("trend_slight_pct", 5.0))
     weak_r = float(settings.get("corr_weak", 0.10, section="stats"))
     fitted_first = intercept
     fitted_last = slope * (len(series) - 1) + intercept
+    first_date = _fmt_period(series[dt_col].iloc[0])
+    last_date = _fmt_period(series[dt_col].iloc[-1])
     if not sig_test.get("valid") or abs(r) < min_r:
         weak_note = (
             " (statistically significant but weak)"
@@ -110,13 +122,13 @@ def _trend_insights(
         out.append(
             _insight(
                 "Trend",
-                f"'{measure}' shows no clear trend over {series[dt_col].iloc[0]} to "
-                f"{series[dt_col].iloc[-1]} (|r|={abs(r):.2f}, below {min_r:g}){weak_note}.",
+                f"'{measure}' shows no clear trend over {first_date} to "
+                f"{last_date} (|r|={abs(r):.2f}, below {min_r:g}){weak_note}.",
                 {
                     "column": measure,
                     "x": dt_col,
-                    "first_period": str(series[dt_col].iloc[0]),
-                    "last_period": str(series[dt_col].iloc[-1]),
+                    "first_period": first_date,
+                    "last_period": last_date,
                     "monthly_slope": round(slope, 2),
                     "r": round(r, 4),
                     "min_abs_r": min_r,
@@ -134,17 +146,29 @@ def _trend_insights(
     total_pct = (fitted_last - fitted_first) / denom * 100.0
     if abs(total_pct) < 1:
         return out
+    if abs(total_pct) < slight_pct:
+        # |r| passes the trend threshold but the change is tiny: say so
+        # ('slight decline (2.0%)') instead of a bare 'fell by 2.0%'
+        text = (
+            f"'{measure}' shows a {'slight increase' if total_pct > 0 else 'slight decline'} "
+            f"({abs(total_pct):.1f}%) over {first_date} to {last_date} "
+            f"(linear trend, r={r:.2f})."
+        )
+    else:
+        text = (
+            f"'{measure}' {'rose' if total_pct > 0 else 'fell'} by "
+            f"{abs(total_pct):.1f}% over {first_date} to {last_date} "
+            f"(linear trend, r={r:.2f})."
+        )
     out.append(
         _insight(
             "Trend",
-            f"'{measure}' {'rose' if total_pct > 0 else 'fell'} by "
-            f"{abs(total_pct):.1f}% over {series[dt_col].iloc[0]} to {series[dt_col].iloc[-1]} "
-            f"(linear trend, r={r:.2f}).",
+            text,
             {
                 "column": measure,
                 "x": dt_col,
-                "first_period": str(series[dt_col].iloc[0]),
-                "last_period": str(series[dt_col].iloc[-1]),
+                "first_period": first_date,
+                "last_period": last_date,
                 "pct_change": round(float(total_pct), 1),
                 "monthly_slope": round(slope, 2),
                 "r": round(r, 4),
@@ -215,12 +239,12 @@ def _gap_insights(
     for cat in cats:
         if target and target in df.columns and _binary(df[target]):
             num = _binary_num(df[target])
-            grouped = num.groupby(df[cat]).mean()
+            grouped = num.groupby(df[cat], observed=True).mean()
             test = stats_tests.group_difference(df[cat], num)
             kind = "rate"
         elif measure and measure in df.columns:
             num = pd.to_numeric(df[measure], errors="coerce")
-            grouped = num.groupby(df[cat]).mean()
+            grouped = num.groupby(df[cat], observed=True).mean()
             test = stats_tests.group_difference(df[cat], num)
             kind = "average"
         else:

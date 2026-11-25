@@ -283,3 +283,43 @@ def test_weak_displayed_series_no_clear_trend_tied_to_weak_label():
     assert "no clear trend" in trend["text"]
     assert "statistically significant but weak" in trend["text"]
     assert abs(trend["evidence"]["r"] - r) < 1e-6
+
+
+def test_trend_text_dates_date_only_never_midnight():
+    # hourly timestamps rendered as dates: never '00:00:00' in the text
+    rng = np.random.default_rng(42)
+    n = 5000
+    ts = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame({"ts": ts, "value": 50 + rng.normal(0, 10, n) + np.arange(n) * 0.002})
+    meta = profiler.profile(df)
+    from engine import chart_rules
+
+    line = next(r for r in chart_rules.recommend(df, meta, top_n=3) if r["chart"] == "line")
+    ins = generate_insights(df, meta, line)
+    trend = next(i for i in ins if i["type"] == "Trend")
+    assert "00:00:00" not in trend["text"]
+    assert re.search(r"over 2024-01-01 to 2024-07-27", trend["text"]), trend["text"]
+    assert trend["evidence"]["first_period"] == "2024-01-01"
+    assert trend["evidence"]["last_period"] == "2024-07-27"
+
+
+def test_slight_trend_wording_when_fitted_change_tiny():
+    # |r| passes the trend threshold but the fitted change is < 5%:
+    # 'slight decline/increase (X%)' instead of a bare 'fell by 2.0%'
+    rng = np.random.default_rng(3)
+    n = 4000
+    ts = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame({"ts": ts, "value": 100 + np.arange(n) * 0.001 + rng.normal(0, 2, n)})
+    meta = profiler.profile(df)
+    from engine import chart_rules
+
+    line = next(r for r in chart_rules.recommend(df, meta, top_n=3) if r["chart"] == "line")
+    r = line["stats"]["correlation"]["pearson_r"]
+    assert r > 0.30, f"fixture drifted: r={r}"
+    ins = generate_insights(df, meta, line)
+    trend = next(i for i in ins if i["type"] == "Trend")
+    assert "slight increase" in trend["text"], trend["text"]
+    assert "rose by" not in trend["text"]
+    pct = trend["evidence"]["pct_change"]
+    assert 1.0 <= abs(pct) < 5.0, pct
+    # below the r threshold it stays 'no clear trend' (covered by the weak test)

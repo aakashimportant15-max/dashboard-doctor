@@ -135,7 +135,7 @@ def suggest_kpis(
         parsed, share = cleaning.parse_dates_safe(df[date_col])
         if share > 0.5:
             per = _period_series(df, date_col, pd.to_numeric(df[measure], errors="coerce"))
-            monthly = per.groupby("period")["value"].sum()
+            monthly = per.groupby("period", observed=True)["value"].sum()
             if len(monthly) >= 2:
                 first, last = float(monthly.iloc[0]), float(monthly.iloc[-1])
                 growth = (last - first) / abs(first) * 100 if first else None

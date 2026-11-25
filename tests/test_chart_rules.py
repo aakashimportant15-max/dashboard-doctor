@@ -503,3 +503,44 @@ def test_relationship_cap_prefers_comparison_distribution_or_trend_in_window():
                 - int(settings.get("role_window", 3, section="charts"))
                 - 0.51
             )
+
+
+def test_third_slot_goes_to_non_relationship_within_margin():
+    # three equally strong relationship candidates (scatter A~B, C~D, E~F on
+    # separate families) plus a comparison candidate (Tier -> Churn rate bar)
+    # scoring within the `role_variety_margin`: after two relationship charts
+    # the third slot must go to the comparison chart, not a third relationship
+    rng = np.random.default_rng(42)
+    n = 2000
+
+    def pair(noise: float):
+        a = rng.normal(0, 1, n)
+        return a, a * 2 + rng.normal(0, noise, n)
+
+    a, b = pair(0.01)
+    c, d = pair(0.01)
+    e, f = pair(0.01)
+    tier = rng.choice(["L", "M", "H"], n, p=[0.5, 0.3, 0.2])
+    churn = np.where(rng.binomial(1, np.where(tier == "H", 0.45, 0.1)) == 1, "Yes", "No")
+    df = pd.DataFrame(
+        {
+            "A": a.round(3),
+            "B": b.round(3),
+            "C": c.round(3),
+            "D": d.round(3),
+            "E": e.round(3),
+            "F": f.round(3),
+            "Tier": tier,
+            "Churn": churn,
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=3)
+    rel = [r for r in recs if r["role"] == "relationship"]
+    third = recs[-1]
+    assert len(rel) == 2, [(r["chart"], r["x"], r["y"]) for r in recs]
+    assert third["role"] == "comparison", [(r["chart"], r["x"], r["y"]) for r in recs]
+    # margin respected: the comparison candidate is within the configured
+    # margin of the best excluded relationship candidate
+    margin = float(settings.get("role_variety_margin", 3.0, section="charts"))
+    assert third["score"] >= rel[-1]["score"] - margin
