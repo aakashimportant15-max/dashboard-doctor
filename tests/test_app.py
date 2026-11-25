@@ -554,3 +554,99 @@ def test_outlier_fix_text_caps_four_columns_plus_n_more():
     assert "+2 more" in text, text
     assert "m5" not in text  # only the first 4 column names appear
     assert text.count("outlier") == 1, f"duplication in: {text}"
+
+
+def test_full_dashboard_html_structure_small_frame():
+    from app import state as s
+    from engine import pipeline
+
+    df = pd.read_csv(TELCO)
+    report = pipeline.analyze(df, audience="analyst")
+    html = s.build_full_dashboard_html(report, df, [])
+    assert "<!DOCTYPE html>" in html
+    assert "Dashboard Doctor" in html
+    assert "KPI" in html or "class='kpi'" in html or 'class="kpi"' in html
+    assert "Recommended charts" in html
+    assert "<script" in html  # plotly.js inlined once
+    assert "cdn.plot.ly" not in html and "http://" not in html.split("Generated offline")[0]
+    st.session_state.clear()
+
+
+@pytest.mark.slow
+def test_full_dashboard_html_under_10mb_for_500k_rows():
+    from app import state as s
+    from engine import pipeline
+
+    n = 500_000
+    rng = np.random.default_rng(42)
+    dates = pd.date_range("2024-01-01", periods=180, freq="D")
+    df = pd.DataFrame(
+        {
+            "date": rng.choice(dates, n),
+            "tier": rng.choice(["L", "M", "H"], n),
+            "churn": pd.Series(rng.binomial(1, 0.25, n))
+            .astype(str)
+            .map({"1": "Yes", "0": "No"})
+            .values,
+            "amount": rng.gamma(2, 50, n).round(2),
+        }
+    )
+    report = pipeline.analyze(df, audience="analyst")
+    html = s.build_full_dashboard_html(report, df, [])
+    assert len(html) < 10 * 1024 * 1024, f"full dashboard export {len(html):,} bytes"
+    st.session_state.clear()
+
+
+def _pii_csv_bytes() -> bytes:
+    import io
+
+    n = 300
+    buf = io.StringIO()
+    buf.write("email,tier,amount,churn\n")
+    for i in range(n):
+        tier = ["L", "M", "H"][i % 3]
+        buf.write(
+            f"user{i}@example.com,{tier},{(i % 50) + 10.5},{ 'Yes' if i % 4 == 0 else 'No' }\n"
+        )
+    return buf.getvalue().encode("utf-8")
+
+
+def test_pii_banner_mask_and_full_dashboard_export():
+    at = _run_app()
+    at.file_uploader[0].set_value([("pii_data.csv", _pii_csv_bytes(), "text/csv")])
+    at.run()
+    assert not at.exception
+    report = at.session_state[state.K_REPORT]
+    assert report.get("meta", {}).get("rows") == 300
+
+    # the full flow runs in one page: upload -> analysis -> export pieces
+    html = at.session_state[state.K_EXPORT_HTML]
+    assert isinstance(html, str) and len(html) > 10000
+    full = at.session_state[state.K_EXPORT_FULL]
+    assert isinstance(full, str) and "Dashboard Doctor" in full
+
+    # mask the detected PII in-memory and confirm re-analysis
+
+    masked_flag = at.session_state.get("dd_masked")
+    assert masked_flag is None, "masking should not happen before the button"
+    # simulate the Overview button click
+
+    # (button click via AppTest: locate by key)
+    btn = None
+    for b in at.button:
+        if b.key == "dd_mask_partial":
+            btn = b
+    assert btn is not None, "mask button not rendered"
+    btn.click()
+    at.run()
+    assert not at.exception
+    masked_flag = at.session_state.get("dd_masked")
+    assert (
+        masked_flag and masked_flag["columns"] == ["email"] and masked_flag["method"] == "partial"
+    )
+    df = at.session_state[state.K_DF]
+    assert df["email"].iloc[0].startswith("us") and "*" in df["email"].iloc[0]
+    new_report = at.session_state[state.K_REPORT]
+    assert new_report.get("meta", {}).get("rows") == 300
+    # full dashboard rebuilt on masked data
+    assert at.session_state[state.K_EXPORT_FULL] is not None

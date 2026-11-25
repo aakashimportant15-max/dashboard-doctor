@@ -1,5 +1,7 @@
 # Dashboard Doctor
 
+[![CI](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/YOUR-ORG/YOUR-REPO/main/.github/badges/ci.json)](.github/workflows/ci.yml) [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](.github/workflows/ci.yml) [![Offline](https://img.shields.io/badge/runtime-100%25%20offline-green)](docs/DOCKER.md)
+
 A rule-based, privacy-first data-analysis engine. Give it a CSV or Excel file and it
 profiles the data, scores data quality (with the impact of each fix), recommends the
 top 3 diverse charts (each with a "why" reason and statistical support), suggests up

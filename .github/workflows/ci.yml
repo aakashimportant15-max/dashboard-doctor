@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov hypothesis ruff black
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Format check (black)
+        run: black --check .
+      - name: Tests (fast suite on PRs)
+        if: github.event_name == 'pull_request'
+        run: pytest -m "not slow" --cov=engine --cov-report=xml --cov-report=term
+      - name: Tests (full suite on main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: pytest --cov=engine --cov-report=xml --cov-report=term
+      - name: Enforce coverage floor (>=85%)
+        run: |
+          python - <<'EOF'
+          import sys, xml.etree.ElementTree as ET
+          rate = float(ET.parse("coverage.xml").getroot().attrib["line-rate"]) * 100
+          print(f"engine coverage: {rate:.1f}%")
+          sys.exit(0 if rate >= 85 else 1)
+          EOF
+      - name: Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.python-version }}
+          path: coverage.xml
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker build
+        run: docker build -t dashboard-doctor:ci .
+      - name: Smoke test with no network
+        run: |
+          docker run --rm --network none dashboard-doctor:ci \
+            python scripts/run_cli.py data/sample/telco_churn.csv

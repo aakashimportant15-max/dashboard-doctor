@@ -162,6 +162,13 @@ _DEFAULT_RULES: dict[str, Any] = {
         "density_direct_rows": 20000,
         "heatmap_max_side": 100,
     },
+    "pii": {
+        "email_match_min": 0.70,
+        "phone_match_min": 0.50,
+        "pan_match_min": 0.70,
+        "luhn_match_min": 0.80,
+        "aadhaar_match_min": 0.70,
+    },
 }
 
 

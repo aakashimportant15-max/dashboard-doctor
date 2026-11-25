@@ -18,6 +18,7 @@ from engine import (
     design_rules,
     insights,
     loader,
+    pii,
     pipeline,
     renderer,
     settings as engine_settings,
@@ -41,6 +42,7 @@ K_EXPORT_HTML = "dd_export_html"
 K_EXPORT_MD = "dd_export_md"
 K_EXPORT_JSON = "dd_export_json"
 K_EXPORT_PNG = "dd_export_png"
+K_EXPORT_FULL = "dd_export_full"
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # legacy fallback; real limit comes from rules.yaml
 
@@ -92,6 +94,7 @@ def init_session() -> None:
         K_EXPORT_MD: None,
         K_EXPORT_JSON: None,
         K_EXPORT_PNG: None,
+        K_EXPORT_FULL: None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -410,6 +413,40 @@ def pii_columns(report: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def detect_pii_findings(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """PII findings (column/type/confidence/match%% only) for the session df."""
+    if df is None:
+        return []
+    return pii.detect_pii(df)
+
+
+def apply_pii_masking(columns: list[str], method: str = "partial") -> None:
+    """Mask PII columns on the in-memory df and re-run the analysis.
+
+    The masked frame lives in session state only — never written to disk.
+    """
+    df = st.session_state.get(K_DF)
+    if df is None or not columns:
+        return
+    masked = pii.mask_columns(df, columns, method=method)
+    report = pipeline.analyze(
+        masked,
+        target=st.session_state.get(K_TARGET),
+        measure=st.session_state.get(K_MEASURE),
+        audience=st.session_state.get(K_AUDIENCE, "analyst"),
+    )
+    warnings_all = list(st.session_state.get(K_WARN, [])) + [
+        w for w in report.get("warnings", []) if w not in st.session_state.get(K_WARN, [])
+    ]
+    st.session_state[K_DF] = masked
+    st.session_state[K_REPORT] = report
+    st.session_state[K_WARN] = warnings_all
+    st.session_state["dd_masked"] = {"columns": list(columns), "method": method}
+    configs = [dict(c["config"]) for c in report.get("charts", [])]
+    if configs:
+        set_configs(configs, push_history=True)
+
+
 # ---------------------------------------------------------------------- export
 def build_export_html(df: pd.DataFrame, configs: list[dict[str, Any]]) -> str:
     """One offline HTML page with every chart and plotly.js inlined."""
@@ -434,6 +471,97 @@ def build_export_html(df: pd.DataFrame, configs: list[dict[str, Any]]) -> str:
         "<title>Dashboard Doctor export</title></head><body>"
         + plotly_js
         + "".join(pages)
+        + "</body></html>"
+    )
+
+
+def build_full_dashboard_html(
+    report: dict[str, Any] | None,
+    df: pd.DataFrame,
+    configs: list[dict[str, Any]],
+) -> str:
+    """One-click 'full dashboard' single HTML: KPI cards + top-3 charts +
+    reasons/stats/insights + design checks, plotly.js inlined, no external src.
+    """
+    if not report or df is None:
+        return ""
+    from engine.config_schema import ChartConfig
+
+    def esc(text: Any) -> str:
+        return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    meta = report.get("meta", {})
+    quality = report.get("quality", {})
+    parts: list[str] = []
+    plotly_js = ""
+    style = (
+        "<style>body{font-family:sans-serif;margin:24px;max-width:1100px}"
+        ".kpis{display:flex;gap:16px;flex-wrap:wrap}.kpi{border:1px solid #ddd;"
+        "border-radius:8px;padding:12px 18px;min-width:180px}"
+        ".kpi b{font-size:1.4em}h2{margin-top:32px}.why{color:#555;font-size:0.9em}"
+        "li{margin:4px 0}</style>"
+    )
+    parts.append(
+        f"<h1>Dashboard Doctor</h1><p>{esc(meta.get('file', 'in-memory data'))} — "
+        f"quality {esc(quality.get('score', 'n/a'))} (grade {esc(quality.get('grade', 'n/a'))})"
+        f" · audience {esc(meta.get('audience', 'analyst'))}</p>"
+    )
+    fixes = quality.get("fixes") or []
+    if fixes:
+        parts.append("<h2>Data fixes applied</h2><ul>")
+        for fx in fixes:
+            parts.append(f"<li>{esc(format_fix(fx))}</li>")
+        parts.append("</ul>")
+    kpis = report.get("kpis", [])
+    if kpis:
+        parts.append("<div class='kpis'>")
+        for k in kpis:
+            parts.append(
+                f"<div class='kpi'><b>{esc(k.get('formatted_value') or k.get('value'))}</b>"
+                f"<br>{esc(k.get('label'))}<br><span class='why'>{esc(k.get('reason'))}</span></div>"
+            )
+        parts.append("</div>")
+    parts.append("<h2>Recommended charts</h2>")
+    for i, rec in enumerate(report.get("charts", []), start=1):
+        cfg_dict = rec.get("config", {})
+        try:
+            fig = renderer.render(df, ChartConfig.from_dict(cfg_dict))
+        except Exception as exc:
+            parts.append(f"<h2>Chart {i}</h2><p>Could not render: {type(exc).__name__}</p>")
+            continue
+        if i == 1:
+            plotly_js = fig.to_html(include_plotlyjs="inline", full_html=False).split("<div", 1)[0]
+        parts.append(f"<h2>Chart {i} — {esc(cfg_dict.get('title') or rec.get('chart'))}</h2>")
+        parts.append(renderer.figure_to_html(fig, include_plotlyjs=False))
+        parts.append(f"<p class='why'>why: {esc(rec.get('reason'))}</p>")
+        stats_txt = chart_stats_text(rec)
+        if stats_txt:
+            parts.append(f"<p><b>Statistics:</b> {esc(stats_txt)}</p>")
+        ins = insights_text(rec)
+        if ins:
+            parts.append("<p><b>Insights:</b></p><ul>")
+            for line in ins:
+                parts.append(f"<li>{esc(line)}</li>")
+            parts.append("</ul>")
+    checks = report.get("dashboard_warnings") or []
+    if checks:
+        parts.append("<h2>Design checks</h2><ul>")
+        for w in checks:
+            parts.append(
+                f"<li><b>{esc(w.get('rule'))}</b>: {esc(w.get('message'))} → "
+                f"{esc(w.get('suggested_fix'))}</li>"
+            )
+        parts.append("</ul>")
+    parts.append(
+        "<p class='why'>Generated offline by Dashboard Doctor — no external resources.</p>"
+    )
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<title>Dashboard Doctor — full dashboard</title>"
+        + style
+        + "</head><body>"
+        + plotly_js
+        + "".join(parts)
         + "</body></html>"
     )
 

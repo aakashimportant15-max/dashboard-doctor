@@ -118,3 +118,10 @@ renderer:
   density_bins: 60                 # density: 2D histogram bins per axis
   density_direct_rows: 20000       # below this, use plotly's density heatmap
   heatmap_max_side: 100            # heatmap: cap categories per axis
+
+pii:
+  email_match_min: 0.70            # share of values matching an email pattern
+  phone_match_min: 0.50            # share matching a phone-like pattern
+  pan_match_min: 0.70              # share matching AAAAAnnnnA
+  luhn_match_min: 0.80             # share passing the Luhn check
+  aadhaar_match_min: 0.70          # share being plain 12-digit groups

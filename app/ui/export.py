@@ -23,6 +23,23 @@ def render() -> None:
     st.session_state[state.K_EXPORT_MD] = markdown
     st.session_state[state.K_EXPORT_JSON] = state.build_export_json(report)
 
+    # one-click FULL dashboard (KPI cards + charts + reasons + stats +
+    # insights + design checks in a single HTML)
+    full = state.build_full_dashboard_html(report, df, configs)
+    st.session_state[state.K_EXPORT_FULL] = full
+    st.download_button(
+        f"Download FULL dashboard (single HTML, {len(full):,} bytes)",
+        data=full,
+        file_name="full_dashboard.html",
+        mime="text/html",
+        key="dd_dl_full",
+    )
+    checks = report.get("dashboard_warnings") or []
+    if checks:
+        with st.expander(f"Design checks ({len(checks)})"):
+            for w in checks:
+                st.markdown(f"- **{w.get('rule')}**: {w.get('message')} → {w.get('suggested_fix')}")
+
     st.download_button(
         "Download HTML (offline, plotly.js inlined)",
         data=html,
