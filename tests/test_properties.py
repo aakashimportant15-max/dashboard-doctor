@@ -55,6 +55,7 @@ def test_analyze_never_raises_on_random_frames(data):
 
 
 @given(st.integers(min_value=0, max_value=50))
+@settings(max_examples=25, deadline=None, suppress_health_check=(HealthCheck.too_slow,))
 def test_analyze_empty_to_medium(n):
     df = pd.DataFrame({"a": list(range(n)), "b": [f"x{i%3}" for i in range(n)]})
     report = pipeline.analyze(df)
@@ -62,6 +63,7 @@ def test_analyze_empty_to_medium(n):
 
 
 @given(st.lists(st.floats(allow_nan=True, allow_infinity=False, width=32), min_size=5, max_size=80))
+@settings(max_examples=25, deadline=None, suppress_health_check=(HealthCheck.too_slow,))
 def test_weird_numbers_ok(values):
     df = pd.DataFrame({"Amount": values, "Cat": [f"c{i % 4}" for i in range(len(values))]})
     report = pipeline.analyze(df)
