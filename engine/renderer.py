@@ -236,8 +236,12 @@ def render(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> go.Figure:
                     colorscale="Viridis",
                 )
             )
+            if cfg.trendline:
+                fig = _add_trendline(fig, data, cfg.x, cfg.y, palette)
         else:
             fig = px.density_heatmap(data, x=cfg.x, y=cfg.y)
+            if cfg.trendline:
+                fig = _add_trendline(fig, data, cfg.x, cfg.y, palette)
     elif chart == "histogram":
         if data.columns.tolist() == [cfg.x, "count"]:
             # pre-binned (x, count) long frame from _limit_for_plot

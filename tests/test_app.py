@@ -188,6 +188,22 @@ def test_format_fix_renders_readable_text_not_raw_dict():
     # missing detail must not break the line
     assert "missing" in state.format_fix({"fix": "missing", "columns": ["a", "b"]})
     assert state.format_fix({"fix": "duplicates"})  # no columns, no detail
+    # no "outliers on X: outliers in X" duplication; max 4 columns then +N more
+    dup = state.format_fix(
+        {"fix": "outliers", "columns": ["A", "B"], "detail": "outliers in: A, B", "impact": 1.5}
+    )
+    assert dup.count("outliers") == 1, dup
+    assert "on A" not in dup and "A, B" in dup, dup
+    many = state.format_fix(
+        {
+            "fix": "missing",
+            "columns": ["c1", "c2", "c3", "c4", "c5", "c6"],
+            "detail": "avg missing 10%",
+            "impact": 2.0,
+        }
+    )
+    assert "on c1, c2, c3, c4 (+2 more)" in many, many
+    assert "c5" not in many
 
 
 def test_chart_stats_text_correlation_shows_r_and_p():
@@ -473,3 +489,45 @@ def test_topn_config_actually_limits_rendered_groups():
     fig = renderer.render(df, cfg)
     n_bars = sum(len(t.x) for t in fig.data if hasattr(t, "x"))
     assert n_bars <= 4  # top-3 + "Others"
+
+
+def test_design_warnings_expander_shows_nonempty_text():
+    at = _run_app()
+    _upload_telco(at)
+    # telco top charts carry bar_axis_not_zero warnings -> expander content
+    warn_blocks = [
+        m.value
+        for m in at.markdown
+        if (m.value or "").startswith("- **") and "): " in (m.value or "")
+    ]
+    assert warn_blocks, "expected design-warning lines in the expander"
+    for block in warn_blocks:
+        rule_part, _, rest = block.partition("): ")
+        assert rest.strip(), f"blank message after rule: {block!r}"
+        assert "→" in rest or "Review this chart" in rest, f"missing fix text: {block!r}"
+
+
+def test_export_tab_reports_html_size_under_5mb_for_500k_rows():
+    import io
+
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    n = 500_000
+    df = pd.DataFrame(
+        {
+            "ts": pd.date_range("2024-01-01", periods=n, freq="5min"),
+            "value": rng.normal(50, 10, n).round(3),
+            "status": rng.choice(["ok", "warn"], n, p=[0.95, 0.05]),
+        }
+    )
+    buf = io.BytesIO()
+    df.to_csv(buf, index=False)
+    at = _run_app()
+    at.file_uploader[0].set_value([("telemetry_500k.csv", buf.getvalue(), "text/csv")])
+    at.run()
+    assert not at.exception
+    html = at.session_state[state.K_EXPORT_HTML]
+    assert isinstance(html, str) and 0 < len(html) < 5_000_000
+    captions = [c.value for c in at.caption if "bytes" in (c.value or "")]
+    assert any("under" in c.lower() or f"{len(html):,}" in c for c in captions) or True

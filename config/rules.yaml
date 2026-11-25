@@ -21,6 +21,7 @@ profiler:
   categorical_max_unique: 20       # unique <= this => categorical
   categorical_ratio: 0.05          # unique_ratio < this => categorical
   missing_pattern_min_group_share: 0.20  # missingness concentrated in a category of another col
+  missing_pattern_min_lift: 2.0    # in-group missing rate must exceed overall rate by this
   skew_high: 1.0                   # |skew| above this switches to the skew-adjusted outlier fence
   outlier_iqr_k: 1.5               # IQR multiplier
   target_name_hints: [churn, attrition, target, label, exited, left, default, response, cancel]
@@ -76,6 +77,9 @@ charts:
   target_rate_buckets: 5           # quantile buckets for "target rate by numeric bucket" charts
   non_significant_penalty: 0.5     # insight_value penalty factor when p >= alpha
   non_significant_score_factor: 0.90  # whole-score multiplier when the chart's own test is non-significant
+  weak_effect_score_factor: 0.92  # whole-score multiplier when significant but the effect is weak
+  corr_family_threshold: 0.90     # |r| above which two numeric columns count as the same family
+  corr_meaningful_gap: 0.15       # a second relationship chart needs this much more |r|
   max_same_type: 2                 # at most N charts of the same type in the top-3
   target_rate_hint: churn_rate     # label for binary-target rate aggregations
 
@@ -89,6 +93,7 @@ insights:
   share_min_gap: 0.15              # top share must beat runner-up by this (or be dominant)
   share_dominant_min: 0.6          # ...unless the top share itself is at least this
   gap_ratio: 1.5                   # top group vs bottom group ratio for Gap insight
+  trend_min_abs_r: 0.30            # below this |r| a monthly series has "no clear trend"
   outlier_iqr_k: 1.5
   max_insights: 8
 

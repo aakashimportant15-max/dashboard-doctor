@@ -111,4 +111,5 @@ def config_from_recommendation(cand: dict[str, Any], rank: int) -> dict[str, Any
         "rejected_alternatives": cand.get("rejected_alternatives", []),
         "stats": cand.get("stats", {}),
         "config": config.to_dict(),
+        "significant_but_weak": bool(cand.get("significant_but_weak", False)),
     }

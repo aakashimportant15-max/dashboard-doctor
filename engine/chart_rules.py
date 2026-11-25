@@ -139,6 +139,63 @@ def _readability(
     return max(0.1, min(1.0, score))
 
 
+def _is_weak_effect(test: dict[str, Any]) -> bool:
+    """Significant test but tiny effect: |r| or eta_squared below the weak thresholds."""
+    effect = test.get("effect_size")
+    name = test.get("effect_name")
+    if effect is None:
+        return False
+    if name == "cramers_v":
+        threshold = float(settings.get("cramer_v_weak", 0.10, section="stats"))
+    elif name in ("eta_squared", "epsilon_squared"):
+        threshold = float(settings.get("eta_sq_weak", 0.01, section="stats"))
+    else:  # abs_pearson_r
+        threshold = float(settings.get("corr_weak", 0.10, section="stats"))
+    return float(effect) < threshold
+
+
+def _corr_family_ok(cand: dict[str, Any], chosen: list[dict[str, Any]], df: pd.DataFrame) -> bool:
+    """True unless cand is a relationship chart duplicating a chosen one's story.
+
+    For scatter/density candidates: if any column of the candidate pair is
+    strongly correlated (|r| >= corr_family_threshold) with a column of an
+    already-chosen relationship chart AND the candidate's own |r| is not
+    meaningfully stronger (gain < corr_meaningful_gap), it is the same story.
+    """
+    if cand["role"] != "relationship" or cand["chart"] not in ("scatter", "density"):
+        return True
+    cand_r = _cand_abs_r(cand)
+    for other in chosen:
+        if other["role"] != "relationship" or other["chart"] not in ("scatter", "density"):
+            continue
+        other_cols = {c for c in (other["x"], other["y"]) if c is not None}
+        cand_cols = {c for c in (cand["x"], cand["y"]) if c is not None}
+        related = False
+        for a in cand_cols & set(df.columns):
+            for b in other_cols & set(df.columns):
+                if a == b:
+                    related = True
+                    break
+                corr = stats_tests.correlation(df[a], df[b])
+                if corr.get("valid") and abs(corr["pearson_r"]) >= float(
+                    _cfg("corr_family_threshold", 0.90)
+                ):
+                    related = True
+                    break
+            if related:
+                break
+        if related:
+            gap = float(_cfg("corr_meaningful_gap", 0.15))
+            if cand_r - _cand_abs_r(other) < gap:
+                return False
+    return True
+
+
+def _cand_abs_r(cand: dict[str, Any]) -> float:
+    corr = (cand.get("stats") or {}).get("correlation") or {}
+    return abs(float(corr.get("pearson_r", 0.0))) if corr.get("valid") else 0.0
+
+
 def _pair_key(x: str | None, y: str | None) -> tuple:
     """Unordered key for a column pair: (a, b) and (b, a) are the same view."""
     if x is None or y is None:
@@ -186,6 +243,7 @@ def recommend(
         # outrank significant alternatives: multiply the whole score down
         test = (stats or {}).get("group_test") or (stats or {}).get("correlation")
         alpha = float(settings.get("significance_alpha", 0.05, section="stats"))
+        significant_but_weak = False
         if (
             test
             and test.get("valid")
@@ -193,6 +251,17 @@ def recommend(
             and test["p_value"] >= alpha
         ):
             score = round(score * float(_cfg("non_significant_score_factor", 0.9)), 2)
+        elif (
+            test
+            and test.get("valid")
+            and test.get("effect_size") is not None
+            and _is_weak_effect(test)
+        ):
+            # n is huge: p<0.001 alone proves nothing - a weak effect size
+            # (|r| or eta_squared below the weak thresholds in rules.yaml)
+            # ranks the chart lower and gets an honest label
+            significant_but_weak = True
+            score = round(score * float(_cfg("weak_effect_score_factor", 0.92)), 2)
         candidates.append(
             {
                 "chart": chart,
@@ -205,6 +274,7 @@ def recommend(
                 "rejected_alternatives": rejected,
                 "stats": stats or {},
                 "config": config,
+                "significant_but_weak": significant_but_weak,
             }
         )
 
@@ -505,7 +575,7 @@ def recommend(
                     agg=None,
                     title=_title(num_b, num_a, kind="scatter"),
                     y_axis_zero=False,
-                    trendline=bool(wants_trendline and chart == "scatter"),
+                    trendline=bool(wants_trendline),
                 ),
                 stats,
             )
@@ -607,9 +677,18 @@ def recommend(
         # hard constraint 2: at most `max_same_type` charts of the same type
         fresh = [c for c in fresh_x if type_ok(c)] or fresh_x
         if not fresh:
+            fresh = [c for c in fresh_x if type_ok(c)]
+        if not fresh:
             fresh = [c for c in pool if _pair_key(c["x"], c["y"]) not in used_pairs]
         if not fresh:
             fresh = pool
+        # hard constraint 3: relationship charts on strongly-correlated columns
+        # tell the same story - keep at most one unless the new |r| differs
+        # meaningfully from the one already chosen (comparison/distribution
+        # charts are unaffected)
+        family_ok = [c for c in fresh if _corr_family_ok(c, chosen, df)]
+        if family_ok:
+            fresh = family_ok
         best = fresh[0]
         # within a small score window, prefer an unused role - trend,
         # distribution and relationship charts beat another share view on a tie

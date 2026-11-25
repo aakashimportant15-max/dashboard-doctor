@@ -190,8 +190,14 @@ def _missing_concentration(df: pd.DataFrame, col: str) -> dict[str, Any] | None:
         share = top_count / n_missing
         if share >= threshold:
             total_in_cat = int((df[other] == top_cat).sum())
-            overall_missing_rate = n_missing / len(df)
-            if total_in_cat and top_count / total_in_cat > overall_missing_rate:
+            in_rate = top_count / total_in_cat if total_in_cat else 0.0
+            out_missing = n_missing - top_count
+            out_rows = len(df) - total_in_cat
+            out_rate = (out_missing / out_rows) if out_rows else 0.0
+            # flag only when missingness inside the group is clearly higher
+            # than outside it - not merely because the value is the most common
+            lift_threshold = float(_cfg("missing_pattern_min_lift", 2.0))
+            if total_in_cat and in_rate >= lift_threshold * out_rate:
                 return {
                     "column": col,
                     "concentrated_in": other,

@@ -159,3 +159,53 @@ def test_chart_config_filters_insights_to_chart_columns():
     # a chart of Gender must NOT receive the Contract churn-rate gap insight
     rec_g = {"x": "Gender", "y": None, "chart": "pie", "agg": "count"}
     assert all(i["type"] != "Gap" for i in generate_insights(df, meta, rec_g))
+
+
+def test_flat_noisy_series_gets_no_clear_trend():
+    # first/last months differ, but the overall regression is flat: the
+    # insight must say "no clear trend", never "rose/fell by X%"
+    rng = np.random.default_rng(42)
+    monthly = [100.0] * 12
+    monthly[0], monthly[-1] = 95.0, 105.0  # first vs last differ (10% apart)
+    values = np.concatenate([np.full(30, m) + rng.normal(0, 50, 30) for m in monthly])
+    df = pd.DataFrame(
+        {
+            "Date": pd.date_range("2023-01-01", periods=len(values), freq="D").strftime("%Y-%m-%d"),
+            "Sales": values.round(2),
+        }
+    )
+    meta = profiler.profile(df)
+    insights = generate_insights(df, meta)
+    trends = [i for i in insights if i["type"] == "Trend"]
+    assert trends, "expected a trend insight"
+    text = trends[0]["text"]
+    assert "no clear trend" in text
+    assert "rose" not in text and "fell" not in text
+    # evidence carries the honest r
+    assert trends[0]["evidence"]["r"] < 0.30
+
+
+def test_trending_series_pct_matches_regression_not_first_last():
+    # strong trend, but first month is an outlier: the % must match the
+    # regression, not first vs last raw values
+    rng = np.random.default_rng(42)
+    monthly = 100.0 + np.arange(12) * 5.0
+    monthly[0] = 60.0  # first month dips; first-vs-last would say 65%
+    values = np.concatenate([np.full(30, m) + rng.normal(0, 1, 30) for m in monthly])
+    df = pd.DataFrame(
+        {
+            "Date": pd.date_range("2023-01-01", periods=len(values), freq="D").strftime("%Y-%m-%d"),
+            "Sales": values.round(2),
+        }
+    )
+    meta = profiler.profile(df)
+    insights = generate_insights(df, meta)
+    trend = next(i for i in insights if i["type"] == "Trend")
+    # fitted level: ~100 -> ~155, i.e. ~55% over the window (not 65%)
+    assert abs(trend["evidence"]["pct_change"] - 55.0) < 20.0
+    assert "rose" in trend["text"]
+    # the % must NOT be the naive first-vs-last value (month 1 is a dip)
+    assert trend["evidence"]["pct_change"] < 100  # regression-based, not 158% naive
+    # r is reported and the direction cannot contradict the slope
+    assert trend["evidence"]["r"] > 0.30
+    assert ("rose" in trend["text"]) == (trend["evidence"]["monthly_slope"] > 0)

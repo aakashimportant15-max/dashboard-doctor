@@ -79,33 +79,59 @@ def _trend_insights(
     if len(monthly) < 3:
         return out
     x = np.arange(len(monthly))
-    slope = float(np.polyfit(x, monthly.values.astype(float), 1)[0])
-    total_pct = (
-        (monthly.iloc[-1] - monthly.iloc[0]) / abs(float(monthly.iloc[0])) * 100
-        if monthly.iloc[0]
-        else 0.0
-    )
+    slope, intercept = (float(v) for v in np.polyfit(x, monthly.values.astype(float), 1))
     sig_test = stats_tests.correlation(pd.Series(x), pd.Series(monthly.values))
+    r = float(sig_test.get("pearson_r", 0.0)) if sig_test.get("valid") else 0.0
+    # rules threshold: below this |r| there is NO clear trend - never emit a
+    # first-vs-last % change that the overall regression contradicts
+    min_r = float(_cfg("trend_min_abs_r", 0.30))
+    fitted_first = intercept
+    fitted_last = slope * (len(monthly) - 1) + intercept
+    if not sig_test.get("valid") or abs(r) < min_r:
+        out.append(
+            _insight(
+                "Trend",
+                f"'{measure}' shows no clear trend over {monthly.index[0]} to "
+                f"{monthly.index[-1]} (|r|={abs(r):.2f}, below {min_r:g}).",
+                {
+                    "column": measure,
+                    "first_period": str(monthly.index[0]),
+                    "last_period": str(monthly.index[-1]),
+                    "monthly_slope": round(slope, 2),
+                    "r": round(r, 4),
+                    "min_abs_r": min_r,
+                },
+                0.3,
+                (
+                    f"no clear trend (r={r:.2f}, {stats_tests.format_p_value(sig_test['p_value'])})"
+                    if sig_test.get("valid")
+                    else "not statistically tested"
+                ),
+            )
+        )
+        return out
+    denom = abs(fitted_first) or (float(np.abs(monthly.values.astype(float)).mean()) or 1.0)
+    total_pct = (fitted_last - fitted_first) / denom * 100.0
     if abs(total_pct) < 1:
         return out
     out.append(
         _insight(
             "Trend",
             f"'{measure}' {'rose' if total_pct > 0 else 'fell'} by "
-            f"{abs(total_pct):.1f}% from {monthly.index[0]} to {monthly.index[-1]}.",
+            f"{abs(total_pct):.1f}% over {monthly.index[0]} to {monthly.index[-1]} "
+            f"(linear trend, r={r:.2f}).",
             {
                 "column": measure,
                 "first_period": str(monthly.index[0]),
                 "last_period": str(monthly.index[-1]),
-                "first_value": float(monthly.iloc[0]),
-                "last_value": float(monthly.iloc[-1]),
                 "pct_change": round(float(total_pct), 1),
                 "monthly_slope": round(slope, 2),
+                "r": round(r, 4),
             },
             min(1.0, abs(total_pct) / 50),
             (
                 f"significant trend ({stats_tests.format_p_value(sig_test['p_value'])})"
-                if sig_test.get("valid") and sig_test.get("p_value", 1) < 0.05
+                if sig_test.get("p_value", 1) < 0.05
                 else "not statistically tested"
             ),
         )

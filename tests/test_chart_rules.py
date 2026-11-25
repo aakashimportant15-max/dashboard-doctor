@@ -368,3 +368,71 @@ def test_measure_restriction_via_pipeline_analyze():
     lines = [c for c in report["charts"] if c["chart"] == "line"]
     if lines:  # measure set -> only Revenue may be plotted over time
         assert all(c["config"]["y"] == "Revenue" for c in lines)
+
+
+def test_significant_but_weak_flag_and_lower_ranking():
+    # tiny effect (eta_squared ~ 0.0005 << 0.01) on a large n: significant,
+    # but must be flagged and rank below a strong-effect alternative
+    rng = np.random.default_rng(42)
+    n = 40_000
+    # tiny real effect: rates differ by 0.015 -> p<0.001 at n=40k, but
+    # eta_squared ~ 0.0003 << 0.01 -> "significant but weak"
+    noise_cat = rng.choice(["A", "B"], n)
+    strong_cat = rng.choice(["X", "Y", "Z"], n, p=[0.4, 0.4, 0.2])
+    churn_prob = np.where(strong_cat == "Z", 0.6, 0.1) + np.where(noise_cat == "A", 0.0075, -0.0075)
+    churn_prob = np.clip(churn_prob, 0.01, 0.9)
+    df = pd.DataFrame(
+        {
+            "Noise": noise_cat,
+            "Strong": strong_cat,
+            "Churn": np.where(rng.binomial(1, churn_prob) == 1, "Yes", "No"),
+        }
+    )
+    meta = _meta(df)
+    recs = recommend(df, meta, top_n=6)
+    noise_bar = next(r for r in recs if r["x"] == "Noise" and r["chart"] == "bar")
+    strong_bar = next(r for r in recs if r["x"] == "Strong" and r["chart"] == "bar")
+    assert noise_bar.get("significant_but_weak") is True
+    assert strong_bar.get("significant_but_weak") is False
+    assert strong_bar["score"] > noise_bar["score"]
+
+
+def test_stats_text_shows_significant_but_weak_label():
+    from app import state
+
+    rec = {
+        "significant_but_weak": True,
+        "stats": {
+            "group_test": {
+                "valid": True,
+                "p_value": 0.0001,
+                "effect_size": 0.0005,
+                "effect_name": "eta_squared",
+            }
+        },
+    }
+    txt = state.chart_stats_text(rec)
+    assert "statistically significant but weak" in txt
+
+
+def test_top3_at_most_one_relationship_chart_per_correlated_family():
+    # A, B, C are nearly the same column (|r| ~ 0.99): only ONE scatter/
+    # density may appear; the remaining slots go to comparison/distribution
+    rng = np.random.default_rng(42)
+    n = 2000
+    a = rng.normal(0, 1, n)
+    b = a * 2 + rng.normal(0, 0.05, n)
+    c = a * 3 + rng.normal(0, 0.05, n)
+    cat = rng.choice(["L", "M", "H"], n, p=[0.5, 0.3, 0.2])
+    churn = np.where(rng.binomial(1, np.where(cat == "H", 0.6, 0.1)) == 1, "Yes", "No")
+    df = pd.DataFrame(
+        {"A": a.round(4), "B": b.round(4), "C": c.round(4), "Tier": cat, "Churn": churn}
+    )
+    recs = recommend(df, _meta(df), top_n=3)
+    rel = [r for r in recs if r["role"] == "relationship" and r["chart"] in ("scatter", "density")]
+    assert (
+        len(rel) <= 1
+    ), f"two scatter/density charts on the same family: {[(r['x'], r['y']) for r in rel]}"
+    # the remaining slots must be comparison/distribution/share, not more relationships
+    others = [r for r in recs if r not in rel]
+    assert all(r["role"] in ("comparison", "distribution", "share", "trend") for r in others)

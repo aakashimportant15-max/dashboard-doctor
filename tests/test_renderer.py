@@ -253,3 +253,26 @@ def test_export_html_under_5mb_for_500k_rows():
     html = state.build_export_html(df, cfgs)
     assert len(html) < 5_000_000, f"export too large: {len(html):,} bytes"
     assert 'src="http' not in html
+
+
+def test_density_reason_and_figure_agree_on_trendline():
+    """Reason text claims a trendline only when the figure actually draws one."""
+    rng = np.random.default_rng(42)
+    n = 3000
+    x = rng.normal(0, 1, n)
+    df = pd.DataFrame({"A": x.round(4), "B": (x * 2 + rng.normal(0, 0.1, n)).round(4)})
+    from engine import chart_rules, profiler
+
+    meta = profiler.profile(df)
+    recs = chart_rules.recommend(df, meta, top_n=6)
+    rel = [r for r in recs if r["chart"] in ("scatter", "density")]
+    assert rel, "expected relationship candidates"
+    for r in rel:
+        cfg = ChartConfig.from_dict(r["config"])
+        fig = render(df, cfg)
+        has_trend_trace = any(t.name == "trendline" for t in fig.data if hasattr(t, "name"))
+        claims = "Trendline added" in r["reason"]
+        assert claims == (cfg.trendline is True and has_trend_trace), (
+            f"reason/figure disagree for {r['chart']} {r['x']}/{r['y']}: "
+            f"claims={claims}, configured={cfg.trendline}, drawn={has_trend_trace}"
+        )

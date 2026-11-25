@@ -203,3 +203,30 @@ def test_outlier_bounds_negative_skew_mirrored():
     neg = pd.Series(-rng.lognormal(5, 1, 500))
     lo, hi = outlier_bounds(neg)
     assert lo < hi and lo < neg.quantile(0.01)  # fence extends below the bulk
+
+
+def test_missing_pattern_requires_lift_not_just_most_common():
+    # 90% of rows are 0 and missingness is UNIFORM across both values:
+    # 0 being the most common value must NOT be flagged as a missing pattern
+    rng = np.random.default_rng(42)
+    n = 2000
+    flag = np.where(rng.random(n) < 0.9, 0, 1)
+    score = rng.normal(50, 10, n)
+    score[rng.random(n) < 0.05] = np.nan  # ~5% missing everywhere
+    df = pd.DataFrame({"Flag": flag, "Score": score})
+    p = profile(df)
+    assert not p["missing_patterns"], p["missing_patterns"]
+
+
+def test_missing_pattern_flagged_when_clear_lift():
+    # missing concentrated in "off" (on rows have zero missing): infinite lift
+    n = 2000
+    flag = np.array(["off"] * 1800 + ["on"] * 200)
+    score = np.full(n, np.nan)
+    score[1800:] = 1.0  # only "on" rows have values; all missing rows are "off"
+    df = pd.DataFrame({"Flag": flag, "Score": score})
+    p = profile(df)
+    assert p["missing_patterns"]
+    assert any(
+        mp["concentrated_in"] == "Flag" and mp["category"] == "off" for mp in p["missing_patterns"]
+    )

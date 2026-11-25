@@ -319,24 +319,41 @@ def chart_stats_text(rec: dict[str, Any]) -> str:
             )
     if stats.get("top_share") is not None:
         parts.append(f"top share={round(stats['top_share'] * 100, 1)}%")
+    if rec.get("significant_but_weak"):
+        parts.append("statistically significant but weak (small effect size)")
     return ", ".join(parts) if parts else "no significance test for this chart type"
 
 
 def format_fix(fix: dict[str, Any]) -> str:
-    """Readable one-line text for a quality fix: name, columns, points gained."""
+    """Concise one-line fix text: name, columns (max 4, then +N), points gained.
+
+    Never duplicates the column list: if the detail already names the columns
+    (e.g. 'outliers in: a, b'), the 'on <columns>' prefix is dropped.
+    """
     name = str(fix.get("fix") or "fix").replace("_", " ")
     columns = fix.get("columns") or []
-    cols = ""
-    if isinstance(columns, (list, tuple)) and columns:
-        shown = [str(c) for c in columns[:6]]
-        cols = " on " + (
-            ", ".join(shown) + (f" (+{len(columns) - 6} more)" if len(columns) > 6 else "")
-        )
-    elif isinstance(columns, str) and columns:
-        cols = f" on {columns}"
     detail = str(fix.get("detail") or "").strip()
     impact = fix.get("impact")
     points = f" (+{impact} points)" if isinstance(impact, (int, float)) else ""
+    col_names = [str(c) for c in columns] if isinstance(columns, (list, tuple)) else []
+    d_low = detail.lower()
+    if col_names and all(c.lower() in d_low for c in col_names):
+        # the detail already carries the columns - never say them twice
+        lead = detail
+        for prefix in (f"{name} in:", f"{name}:"):
+            if lead.lower().startswith(prefix.lower()):
+                lead = lead[len(prefix) :].strip()
+                break
+        if lead != detail:
+            return f"{name}: {lead}{points}"
+        return f"{name}: {detail}{points}"
+    cols = ""
+    if col_names:
+        shown = col_names[:4]
+        more = f" (+{len(col_names) - 4} more)" if len(col_names) > 4 else ""
+        cols = f" on {', '.join(shown)}{more}"
+    elif isinstance(columns, str) and columns:
+        cols = f" on {columns}"
     return f"{name}{cols}: {detail}{points}" if detail else f"{name}{cols}{points}"
 
 

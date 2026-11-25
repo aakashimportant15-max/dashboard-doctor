@@ -29,7 +29,7 @@ Cases: 31   |   Top-1 match: **100.0%**   |   Top-3 match: **100.0%**
 | negative_corr_scatter | scatter | scatter (81.5), histogram (55.0), histogram (55.0) | yes | yes |
 | density_scatter | density | density (78.5), histogram (55.0), histogram (55.0) | yes | yes |
 | cat_cat_heatmap | heatmap | bar (74.84), bar (72.88), pie (67.0) | yes | yes |
-| two_cat_target_heatmap | heatmap | bar (73.64), bar (72.37), pie (67.0) | yes | yes |
+| two_cat_target_heatmap | heatmap | bar (73.64), pie (67.0), bar (66.58) | yes | yes |
 | box_plot | box | bar (80.94), pie (67.0), histogram (65.0) | yes | yes |
 | salary_by_dept_box | box | bar (88.77), box (67.77), histogram (65.0) | yes | yes |
 | id_never_axis | histogram | histogram (65.0) | yes | yes |
