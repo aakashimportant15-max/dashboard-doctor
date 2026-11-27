@@ -80,9 +80,7 @@ def measure_load(rows: int, target_mb: float) -> dict:
         df.to_csv(buf, index=False)
         csv_bytes = buf.getvalue().encode("utf-8")
         size_mb = len(csv_bytes) / 1024 / 1024
-    with tempfile.NamedTemporaryFile(
-        suffix=".csv", delete=False, dir=str(ROOT / "data")
-    ) as fh:
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False, dir=str(ROOT / "data")) as fh:
         fh.write(csv_bytes)
         csv_path = Path(fh.name)
     try:
