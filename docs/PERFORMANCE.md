@@ -12,15 +12,15 @@ All numbers below are real measurements from a single run of `scripts/benchmark_
 
 | rows | analyze wall time (s) | peak extra memory (MB) | input df size (MB) | quality |
 |---|---|---|---|---|
-| 10,000 | 2.95 | 1.7 | 0.7 | 94.8 |
-| 100,000 | 19.73 | 13.2 | 6.8 | 90.1 |
-| 500,000 | 103.37 | 69.4 | 34.1 | 90.0 |
+| 10,000 | 4.64 | 1.7 | 0.7 | 94.8 |
+| 100,000 | 25.88 | 13.2 | 6.8 | 90.1 |
+| 500,000 | 153.42 | 69.4 | 34.1 | 90.0 |
 
 ## Chunked CSV loader (~100 MB file)
 
 | file size | rows in file | rows loaded (sampled) | load wall time (s) | peak memory (MB) |
 |---|---|---|---|---|
-| 100.0 | 3,081,969 | 500,000 | 27.19 | 60.8 |
+| 100.0 | 3,081,969 | 500,000 | 44.64 | 60.8 |
 
 ## Caveats
 
