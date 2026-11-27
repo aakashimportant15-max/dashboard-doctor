@@ -157,10 +157,10 @@ def render(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> go.Figure:
     fig: go.Figure
 
     if chart == "bar":
-        fig = px.bar(data, x=cfg.x, y=cfg.y)
+        fig = px.bar(data, x=cfg.x, y=cfg.y if cfg.y is not None else "count")
         fig.update_traces(marker_color=_bar_colors(len(data), palette))
     elif chart == "horizontal_bar":
-        fig = px.bar(data, x=cfg.y, y=cfg.x, orientation="h")
+        fig = px.bar(data, x=cfg.y if cfg.y is not None else "count", y=cfg.x, orientation="h")
         fig.update_traces(marker_color=_bar_colors(len(data), palette))
     elif chart == "line":
         fig = px.line(data, x=cfg.x, y=cfg.y, color_discrete_sequence=palette[:1])

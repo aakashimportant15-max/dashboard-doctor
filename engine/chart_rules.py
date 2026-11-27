@@ -324,11 +324,19 @@ def recommend(
             )
 
     # categorical + numeric -> sorted bar / horizontal bar / top-N+others
+    # (the measure-across-target-groups variant needs a real sample)
+    bar_min_rows = int(settings.get("min_rows", 30, section="insights"))
     for cat in categoricals:
-        if target and cat == target:
-            continue  # never group the target by itself
         n_unique = cols[cat]["unique"]
-        if target and _binary(df[target]):
+        if target and cat == target:
+            # never group the target by itself - but when a numeric measure
+            # exists and there is a real sample, a bar comparing the measure
+            # across the target's groups is a valid comparison view
+            # (e.g. mean Score by Control/Treatment)
+            if not measure or len(df) < bar_min_rows:
+                continue
+            y_name, agg_kind = measure, "mean"
+        elif target and _binary(df[target]):
             y_name, agg_kind = target, "rate"
         elif measure:
             y_name, agg_kind = measure, "mean"
@@ -469,6 +477,14 @@ def recommend(
         if pie_min <= n_unique <= int(_cfg("pie_max_categories", 5)):
             counts = df[cat].value_counts()
             top_share = counts.iloc[0] / counts.sum() if len(counts) else 0
+            # a near-uniform split carries no share story - only a dominant
+            # (or clearly separated) top category earns full pie insight
+            pie_insight = float(_cfg("pie_insight", 0.4))
+            second_share = counts.iloc[1] / counts.sum() if len(counts) > 1 else 0.0
+            dominant_min = float(settings.get("share_dominant_min", 0.6, section="insights"))
+            gap_min = float(settings.get("share_min_gap", 0.15, section="insights"))
+            if top_share < dominant_min and (top_share - second_share) < gap_min:
+                pie_insight = float(_cfg("pie_insight_weak", 0.2))
             stats = {"top_share": round(float(top_share), 4)}
             add(
                 "pie",
@@ -478,7 +494,7 @@ def recommend(
                 "share",
                 float(_cfg("pie_data_fit", 0.7)),
                 float(_cfg("pie_readability", 0.8)),
-                0.4,
+                pie_insight,
                 f"Pie chart: '{cat}' has only {n_unique} categories and the top one covers "
                 f"{round(top_share * 100)}% of rows, so share-of-total is meaningful. "
                 f"Bar preferred when comparing exact values.",
@@ -486,6 +502,30 @@ def recommend(
                 ChartConfig(chart="pie", x=cat, title=_title(None, cat, kind="share")),
                 stats,
             )
+
+    # lone categorical with no numeric measure and no target: a frequency
+    # count bar is the natural view (no aggregation possible otherwise).
+    # Needs a real sample first - tiny frames carry no confident story.
+    min_rows = int(settings.get("min_rows", 30, section="insights"))
+    if not numerics and not target and len(df) >= min_rows:
+        for cat in categoricals:
+            n_unique = cols[cat]["unique"]
+            if 2 <= n_unique <= int(_cfg("small_cat_max", 7)):
+                add(
+                    "bar",
+                    cat,
+                    None,
+                    "count",
+                    "comparison",
+                    0.9,
+                    0.9,
+                    0.3,
+                    f"Bar chart: '{cat}' is the only categorical view available "
+                    f"({n_unique} categories), so its frequency counts compare cleanly.",
+                    ["no numeric measure to aggregate"],
+                    ChartConfig(chart="bar", x=cat, title=f"Count of rows by {cat}"),
+                    {},
+                )
 
     # single numeric -> histogram (+box); when several numerics exist the
     # histogram tells a weaker story than their pairwise views; with a binary

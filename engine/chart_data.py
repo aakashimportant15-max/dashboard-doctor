@@ -114,8 +114,15 @@ def prepare_chart_data(df: pd.DataFrame, cfg: ChartConfig | dict[str, Any]) -> p
         return pd.crosstab(data[x], data[y])
 
     # line / bar / horizontal_bar: aggregation + sort + top-N + Others
-    if y is None:
+    if cfg.chart == "line" and y is None:
         raise ValueError(f"'{cfg.chart}' needs a y column")
+    if y is None:
+        if agg != "count" or cfg.chart not in ("bar", "horizontal_bar"):
+            raise ValueError(f"'{cfg.chart}' needs a y column")
+        # frequency count-bar: a lone categorical's natural view
+        counts = data[x].value_counts(dropna=True).reset_index()
+        counts.columns = [x, _COUNT_COL]
+        return counts.sort_values(_COUNT_COL, ascending=False).reset_index(drop=True)
     if x is not None and cfg.chart == "line":
         data[x] = pd.to_datetime(data[x], errors="coerce")
     if cfg.buckets and x is not None:

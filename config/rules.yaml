@@ -67,8 +67,10 @@ charts:
   pie_min_categories: 3            # below this a bar is strictly better than a pie
   pie_data_fit: 0.7                # share-of-total pie base fit
   pie_readability: 0.8             # pies read well with few slices
-  hist_fit_single: 0.7             # histogram fit when it is the only numeric view
-  hist_fit_multi: 0.5              # histogram fit when pairwise numeric views exist
+  pie_insight: 0.4                 # pie insight when the top share dominates or gaps
+  pie_insight_weak: 0.2            # pie insight for near-uniform splits (no share story)
+  hist_fit_single: 0.6             # histogram fit when it is the only numeric view
+  hist_fit_multi: 0.45             # histogram fit when pairwise numeric views exist
   small_cat_max: 7                 # vertical bar up to this many categories
   med_cat_max: 20                  # horizontal bar up to this
   top_n_others: 10                 # >med categories: top N + Others

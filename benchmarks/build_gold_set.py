@@ -277,6 +277,262 @@ def _build_frames() -> dict[str, pd.DataFrame]:
         }
     )
 
+    # ---- Phase 3 additions (>= 60 cases, incl. HARD / AMBIGUOUS / degenerate)
+
+    # quarter-end ISO dates parse as datetime -> line (blind case)
+    qends = pd.period_range("2023-01", periods=24, freq="Q").to_timestamp()
+    cases["quarter_ts_line"] = pd.DataFrame(
+        {
+            "QuarterEnd": qends.strftime("%Y-%m-%d"),
+            "Sales": (200 + np.arange(24) * 4 + rng.normal(0, 6, 24)).round(1),
+        }
+    )
+
+    # 2x2 categorical interaction -> heatmap (blind case)
+    n = 900
+    ch = rng.choice(["Web", "Store"], n)
+    seg = rng.choice(["New", "Repeat"], n)
+    buy_p = np.where((ch == "Web") & (seg == "New"), 0.65, 0.2)
+    cases["two_cat_heatmap"] = pd.DataFrame(
+        {
+            "Channel": ch,
+            "Segment": seg,
+            "Bought": np.where(rng.binomial(1, buy_p) == 1, "Yes", "No"),
+        }
+    )
+
+    # binary x binary strong interaction -> heatmap (blind case)
+    n = 900
+    fl1 = rng.choice(["Yes", "No"], n)
+    fl2 = rng.choice(["Yes", "No"], n)
+    fail_p = np.where((fl1 == "Yes") & (fl2 == "Yes"), 0.7, 0.15)
+    cases["binary_binary_heatmap"] = pd.DataFrame(
+        {
+            "Alarm": fl1,
+            "Overdue": fl2,
+            "Failed": np.where(rng.binomial(1, fail_p) == 1, "Yes", "No"),
+        }
+    )
+
+    # only 2 groups -> box not allowed (3-20 rule); compare by bar (blind case)
+    n = 600
+    arm = rng.choice(["Control", "Treatment"], n)
+    lift = np.where(arm == "Treatment", 12.0, 0.0)
+    cases["box_two_groups_no"] = pd.DataFrame(
+        {"Arm": arm, "Score": (rng.normal(50, 8, n) + lift).round(2)}
+    )
+
+    # two numerics, no correlation: pairwise scatter exists but the plain
+    # distribution is the safer default (blind case)
+    n = 400
+    cases["hist_two_numerics"] = pd.DataFrame(
+        {
+            "X": rng.normal(0, 1, n).round(3),
+            "Y": rng.normal(0, 1, n).round(3),
+        }
+    )
+
+    # all-ID columns: nothing chartable -> no good chart (blind case)
+    n = 500
+    cases["all_ids_none"] = pd.DataFrame(
+        {
+            "UserID": [f"U{i:05d}" for i in range(n)],
+            "OrderRef": [f"ORD-{i:06d}" for i in range(n)],
+        }
+    )
+
+    # pure noise between the two numerics -> scatter view still the right
+    # lens, insight must be weak/none (blind case)
+    n = 400
+    cases["pure_noise_scatter"] = pd.DataFrame(
+        {
+            "NoiseA": rng.normal(0, 1, n).round(3),
+            "NoiseB": rng.normal(0, 1, n).round(3),
+        }
+    )
+
+    # numeric + constant column: constant is never an axis (blind case)
+    n = 400
+    cases["constant_col_dataset"] = pd.DataFrame(
+        {
+            "Score": rng.normal(50, 10, n).round(1),
+            "Region": ["Head Office"] * n,
+        }
+    )
+
+    # one row: nothing meaningful to chart (blind case)
+    cases["one_row_none"] = pd.DataFrame({"A": [1.5], "B": ["x"]})
+
+    # all-null numeric column is excluded; the healthy one is the story
+    n = 400
+    cases["all_null_numeric"] = pd.DataFrame(
+        {
+            "Empty": [np.nan] * n,
+            "Amount": rng.gamma(3, 50, n).round(2),
+        }
+    )
+
+    # 100 categories -> horizontal bar top-N (blind case)
+    n = 1500
+    skus = [f"SKU_{i:03d}" for i in range(100)]
+    sku = rng.choice(skus, n)
+    sv = rng.gamma(3, 40, n) + np.array([int(s.split("_")[1]) * 10 for s in sku])
+    cases["cats_100_hbar"] = pd.DataFrame({"SKU": sku, "Units": sv.round(1)})
+
+    # exactly 20 categories (8-20 rule boundary) (blind case)
+    n = 900
+    k20 = rng.choice([f"K{i:02d}" for i in range(20)], n)
+    k20v = np.array([100 + int(k[1:]) for k in k20]) + rng.normal(0, 9, n)
+    cases["cat_20_hbar"] = pd.DataFrame({"Key": k20, "Measure": k20v.round(2)})
+
+    # exactly 5 categories: pie allowed, bar preferred (blind case)
+    n = 600
+    p5 = rng.choice(["E", "F", "G", "H", "I"], n, p=[0.35, 0.25, 0.2, 0.12, 0.08])
+    cases["pie_5_boundary"] = pd.DataFrame(
+        {"Bucket": p5, "Other": rng.integers(1, 9, n).astype(float)}
+    )
+
+    # 6 categories: pie rejected (pie_max_categories 5) (blind case)
+    n = 600
+    p6 = rng.choice(["E", "F", "G", "H", "I", "J"], n, p=[0.3, 0.25, 0.2, 0.1, 0.08, 0.07])
+    cases["pie_6_rejected"] = pd.DataFrame(
+        {"Bucket": p6, "Other": rng.integers(1, 9, n).astype(float)}
+    )
+
+    # target rate over 10 groups (8-20 -> horizontal bar) (blind case)
+    n = 1200
+    g10 = rng.choice([f"G{i:02d}" for i in range(10)], n)
+    rate10 = np.array([0.05 + int(g[1:]) * 0.07 for g in g10])
+    cases["rate_by_10_groups"] = pd.DataFrame(
+        {
+            "Group": g10,
+            "Attrited": np.where(rng.binomial(1, rate10) == 1, "Yes", "No"),
+        }
+    )
+
+    # 5 groups with clearly different spreads -> box (blind case)
+    n = 750
+    g5 = rng.choice([f"T{i}" for i in range(5)], n)
+    spread = np.array([3.0, 5.0, 8.0, 12.0, 18.0])[np.array([int(g[1]) for g in g5])]
+    cases["box_5_groups"] = pd.DataFrame(
+        {"Team": g5, "Latency": (rng.normal(30, 1, n) + rng.normal(0, 1, n) * spread).round(2)}
+    )
+
+    # long category labels: design rule sends long labels to horizontal bar
+    n = 500
+    long5 = [
+        "Very Long Department Name A",
+        "Very Long Department Name B",
+        "Very Long Department Name C",
+        "Very Long Department Name D",
+        "Very Long Department Name E",
+    ]
+    lg = rng.choice(long5, n)
+    lgv = np.array([30, 55, 80, 20, 45])[np.array([long5.index(v) for v in lg])] + rng.normal(
+        0, 5, n
+    )
+    cases["long_labels_hbar"] = pd.DataFrame({"Department": lg, "Hours": lgv.round(1)})
+
+    # identical columns (r = 1.0): scatter is still the right view (blind case)
+    n = 300
+    x2 = rng.uniform(0, 100, n).round(2)
+    cases["identical_pair_scatter"] = pd.DataFrame({"A": x2, "B": x2.copy()})
+
+    # sparse binary target (~1% positives) by category (blind case)
+    n = 2000
+    sc = rng.choice([f"S{i}" for i in range(6)], n)
+    sparse_p = np.where(np.isin(sc, ["S1", "S4"]), 0.02, 0.005)
+    cases["sparse_target_bar"] = pd.DataFrame(
+        {
+            "Segment": sc,
+            "Fraud": np.where(rng.binomial(1, sparse_p) == 1, "Yes", "No"),
+        }
+    )
+
+    # one strong pair among several independent numerics (blind case)
+    n = 500
+    strong_x = rng.uniform(0, 100, n)
+    cases["strong_pair_among_noise"] = pd.DataFrame(
+        {
+            "Signal": strong_x.round(2),
+            "Response": (strong_x * 1.5 + rng.normal(0, 3, n)).round(2),
+            "Noise1": rng.normal(0, 1, n).round(3),
+            "Noise2": rng.normal(0, 1, n).round(3),
+            "Noise3": rng.normal(0, 1, n).round(3),
+        }
+    )
+
+    # quarterly string labels that do NOT parse as dates (text categories)
+    n = 800
+    qs = rng.choice(["Q1", "Q2", "Q3", "Q4"], n, p=[0.3, 0.28, 0.22, 0.2])
+    qv = np.array([120, 140, 90, 160])[np.array([int(q[1]) for q in qs]) - 1] + rng.normal(0, 8, n)
+    cases["quarter_labels_bar"] = pd.DataFrame({"Quarter": qs, "Sales": qv.round(1)})
+
+    # datetime + categorical only: count view over time
+    n = 500
+    cases["datetime_cat_only"] = pd.DataFrame(
+        {
+            "Day": pd.date_range("2024-01-01", periods=n, freq="D").strftime("%Y-%m-%d"),
+            "Channel": rng.choice(["Web", "Store", "Phone"], n),
+        }
+    )
+
+    # two numerics on very different scales + datetime -> line
+    n = 300
+    cases["mixed_scales_line"] = pd.DataFrame(
+        {
+            "Date": pd.date_range("2024-01-01", periods=n, freq="D").strftime("%Y-%m-%d"),
+            "Tiny": (1 + np.arange(n) * 0.001 + rng.normal(0, 0.05, n)).round(4),
+            "Huge": (1e6 + np.arange(n) * 500 + rng.normal(0, 800, n)).round(0),
+        }
+    )
+
+    # single numeric column only -> histogram
+    n = 700
+    cases["single_column_df"] = pd.DataFrame({"Temp": rng.normal(22, 4, n).round(1)})
+
+    # single categorical column only (4 cats) -> share pie / bar
+    n = 500
+    cases["single_cat_column_df"] = pd.DataFrame(
+        {"Status": rng.choice(["Open", "Won", "Lost", "Hold"], n, p=[0.5, 0.2, 0.2, 0.1])}
+    )
+
+    # two rows: too little data for a confident chart
+    cases["two_row_none"] = pd.DataFrame({"Region": ["A", "B"], "Sales": [10.0, 12.0]})
+
+    # mostly-null numeric (95% NaN) alongside a healthy one
+    n = 600
+    partial = rng.gamma(3, 40, n)
+    partial[rng.random(n) < 0.95] = np.nan
+    cases["mostly_null_numeric"] = pd.DataFrame(
+        {
+            "Sparse": partial.round(2),
+            "Solid": rng.gamma(3, 50, n).round(2),
+        }
+    )
+
+    # 3-20 groups but heavy overlap -> box, insight weak
+    n = 600
+    g4 = rng.choice(["P", "Q", "R", "S"], n)
+    cases["box_overlapping_groups"] = pd.DataFrame(
+        {"Group": g4, "Measure": rng.normal(50, 9, n).round(2)}
+    )
+
+    # heatmap cross exactly above the cell budget (26x26 = 676 > 400)
+    n = 1200
+    r26 = rng.choice([f"R{i:02d}" for i in range(26)], n)
+    c26 = rng.choice([f"C{i:02d}" for i in range(26)], n)
+    cases["heatmap_too_many_cells"] = pd.DataFrame({"Row": r26, "Col": c26})
+
+    # strong negative rate trend over years (line with few points)
+    years = pd.date_range("2010-12-31", periods=15, freq="YE").strftime("%Y-%m-%d")
+    cases["yearly_rate_line"] = pd.DataFrame(
+        {
+            "YearEnd": years,
+            "Rate": (0.30 - np.arange(15) * 0.015 + rng.normal(0, 0.01, 15)).round(4),
+        }
+    )
+
     return cases
 
 
@@ -315,6 +571,37 @@ def build_gold_set() -> list[dict]:
         ("id_never_axis", "histogram", ["histogram"]),
         ("boolean_only_dataset", "bar", ["bar", "pie", "histogram", "horizontal_bar"]),
         ("units_revenue_scatter", "scatter", ["scatter", "density", "bar", "horizontal_bar"]),
+        # ---- Phase 3 additions (expectations follow docs/RULES.md section 6)
+        ("quarter_ts_line", "line", ["line"]),
+        ("two_cat_heatmap", "heatmap", ["heatmap", "bar"]),
+        ("binary_binary_heatmap", "heatmap", ["heatmap", "bar"]),
+        ("box_two_groups_no", "bar", ["bar", "box"]),
+        ("hist_two_numerics", "histogram", ["histogram", "scatter"]),
+        ("all_ids_none", "none", []),
+        ("pure_noise_scatter", "scatter", ["scatter", "histogram"]),
+        ("constant_col_dataset", "histogram", ["histogram"]),
+        ("one_row_none", "none", []),
+        ("all_null_numeric", "histogram", ["histogram"]),
+        ("cats_100_hbar", "horizontal_bar", ["horizontal_bar", "bar"]),
+        ("cat_20_hbar", "horizontal_bar", ["horizontal_bar", "bar"]),
+        ("pie_5_boundary", "pie", ["pie", "bar", "horizontal_bar"]),
+        ("pie_6_rejected", "bar", ["bar", "horizontal_bar"]),
+        ("rate_by_10_groups", "horizontal_bar", ["horizontal_bar", "bar"]),
+        ("box_5_groups", "box", ["box", "bar"]),
+        ("long_labels_hbar", "horizontal_bar", ["horizontal_bar", "bar"]),
+        ("identical_pair_scatter", "scatter", ["scatter", "line"]),
+        ("sparse_target_bar", "bar", ["bar", "horizontal_bar"]),
+        ("strong_pair_among_noise", "scatter", ["scatter", "density"]),
+        ("quarter_labels_bar", "bar", ["bar", "horizontal_bar"]),
+        ("datetime_cat_only", "bar", ["bar", "line", "horizontal_bar"]),
+        ("mixed_scales_line", "line", ["line"]),
+        ("single_column_df", "histogram", ["histogram"]),
+        ("single_cat_column_df", "pie", ["pie", "bar", "horizontal_bar"]),
+        ("two_row_none", "none", []),
+        ("mostly_null_numeric", "histogram", ["histogram", "scatter"]),
+        ("box_overlapping_groups", "box", ["box", "bar"]),
+        ("heatmap_too_many_cells", "none", ["bar", "horizontal_bar"]),
+        ("yearly_rate_line", "line", ["line"]),
     ]
     frames = _build_frames()
     gold = []

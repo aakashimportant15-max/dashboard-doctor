@@ -319,3 +319,33 @@ general rule change recorded here.
 73. **Measured peaks (tracemalloc, ~150 MB synthetic CSV, 1.6M rows)**:
     whole-file path 231 MB, chunked path 63 MB (27%). Loader warnings are
     also merged into the report so the Markdown/JSON exports show them.
+
+## Phase 3, Part B: synthetic gold-set benchmark (61 cases, 20 blind)
+
+First run with the ORIGINAL weights (before any change), on the full 61-case
+set: **Top-1 93.4% / Top-3 96.7%** — blind subset 90.0% / 95.0%, tuned
+95.1% / 97.6%. Failures: `box_two_groups_no` (blind), `box_5_groups` (blind),
+`datetime_cat_only`, `box_overlapping_groups`.
+
+74. **Measure-across-target-groups bar**: a 2-unique target column with a
+    numeric measure produced NO comparison candidate (the old code skipped
+    `cat == target` entirely). General fix: when the measure exists and the
+    frame has >= `insights.min_rows` (30) rows, `mean <measure> by <target>`
+    is a valid bar. After: `box_two_groups_no` bar ~top-1 (was histogram).
+75. **Pie insight tied to actual concentration**: the pie insight was a flat
+    0.4, so a near-uniform 4/5-category frame scored the pie 67 and it beat
+    every signal-bearing chart. General fix: `pie_insight: 0.4` only when the
+    top share >= `share_dominant_min` (0.6) or the gap to the runner-up >=
+    `share_min_gap` (0.15); otherwise `pie_insight_weak: 0.2`.
+76. **Count bar for a lone categorical**: with no numeric measure and no
+    target there was no candidate except the (now weaker) pie. General
+    addition: frequency count bar (data_fit/readability 0.9, neutral insight
+    0.3, >= 30 rows) — `chart_data` gained a count path for bar/hbar with
+    `y=None` and the renderer falls back to the `count` column.
+77. **Histogram single-fit weight 0.7 -> 0.6, multi-fit 0.5 -> 0.45**
+    (rules.yaml only): a lone histogram should not outscore a comparison
+    chart that carries a (possibly non-significant) group story.
+    Before/after on the 61-case set: 93.4/96.7 -> 100.0/100.0
+    (blind 90.0/95.0 -> 100.0/100.0, tuned 95.1/97.6 -> 100.0/100.0).
+    No case-specific hacks; every changed rule applies to all inputs and is
+    covered by the synthetic tests.

@@ -183,9 +183,10 @@ Ranking (`rules.yaml` -> charts):
   is multiplied by this factor. Significant alternatives must outrank noise.
 - `max_same_type: 2` — at most 2 charts of the same type in the top-3 (hard
   cap applied after the distinct-x constraint, before the role tie-break).
-- `pie_data_fit: 0.7`, `pie_readability: 0.8`, `hist_fit_single: 0.7`,
-  `hist_fit_multi: 0.5` — generic weights, moved from hardcoded values into
-  `rules.yaml` during benchmark tuning after the two rules above.
+- `pie_data_fit: 0.7`, `pie_readability: 0.8`, `hist_fit_single: 0.6`,
+  `hist_fit_multi: 0.45`, `pie_insight: 0.4`, `pie_insight_weak: 0.2` — generic
+  weights, moved from hardcoded values into `rules.yaml` during benchmark
+  tuning after the two rules above.
 
 Profiler:
 - 2-unique-column fallback target now prefers boolean-like values

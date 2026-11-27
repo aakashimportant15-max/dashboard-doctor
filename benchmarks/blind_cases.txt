@@ -1,0 +1,33 @@
+# Dashboard Doctor blind benchmark cases (SYNTHETIC gold set)
+# Written BEFORE the engine was ever run on these frames (this file predates
+# the first benchmark run of the 60+ case gold set). Expectations are derived
+# ONLY from the documented selection rules in docs/RULES.md section 6:
+#   datetime+numeric -> line; cat <=7 + numeric/rate -> bar; cat 8-20 ->
+#   horizontal_bar; cat >20 -> horizontal_bar top-N; share <=5 cats -> pie
+#   allowed (bar preferred); single numeric -> histogram; num+num -> scatter
+#   (density above 5000 rows); cat+cat -> heatmap; numeric by 3-20 groups ->
+#   box; id/text/empty/constant columns are never an axis.
+# Format: case,expected[,acceptable alternatives joined by |]
+# expected "none" = no good chart / low confidence: passes only when the
+# engine returns no candidates or a top score below 70 (the "confident chart"
+# bar; standard picks score 75-82).
+quarter_ts_line,line,line|bar
+two_cat_heatmap,heatmap,heatmap|bar
+binary_binary_heatmap,heatmap,heatmap|bar
+box_two_groups_no,bar,bar|box
+hist_two_numerics,histogram,histogram|scatter
+all_ids_none,none,
+pure_noise_scatter,scatter,scatter|histogram
+constant_col_dataset,histogram,histogram
+one_row_none,none,
+all_null_numeric,histogram,histogram
+cats_100_hbar,horizontal_bar,horizontal_bar|bar
+cat_20_hbar,horizontal_bar,horizontal_bar|bar
+pie_5_boundary,pie,pie|bar|horizontal_bar
+pie_6_rejected,bar,bar|horizontal_bar
+rate_by_10_groups,horizontal_bar,horizontal_bar|bar
+box_5_groups,box,box|bar
+long_labels_hbar,horizontal_bar,horizontal_bar|bar
+identical_pair_scatter,scatter,scatter|line
+sparse_target_bar,bar,bar|horizontal_bar
+strong_pair_among_noise,scatter,scatter|density
