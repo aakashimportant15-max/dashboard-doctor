@@ -101,6 +101,19 @@ def _detect_semantic(series: pd.Series) -> str | None:
 _PII_SEMANTICS = {"email", "phone", "national_id_like"}
 
 
+def _type_probe(series: pd.Series) -> pd.Series:
+    """Deterministic sample for TYPE DETECTION when the column is very large.
+
+    Share-based type rules (numeric-as-text >= 90%, date parse >= 90%) give the
+    same verdict on a seeded sample; the full series is still used for the
+    actual per-column profiling values.
+    """
+    cap = int(_cfg("type_sample_rows", 50000))
+    if cap > 0 and len(series) > cap:
+        return series.sample(n=cap, random_state=42)
+    return series
+
+
 def _column_type(series: pd.Series, name: str) -> tuple[str, dict[str, Any]]:
     """Detect column type using the priority order from the spec."""
     nonnull = series.dropna()
@@ -115,15 +128,16 @@ def _column_type(series: pd.Series, name: str) -> tuple[str, dict[str, Any]]:
 
     # non-numeric dtypes: numeric-as-text and text-dates are checked BEFORE boolean,
     # so a 2-value text numeric column ("1,200"/"500") is not misread as boolean
+    probe = _type_probe(series)
     numeric, share, _stats = (
-        _numeric_share(series)
+        _numeric_share(probe)
         if not (pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series))
         else (None, 0.0, {})
     )
     if not pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
         if share >= float(_cfg("numeric_as_text_ratio", 0.90)):
             return "numeric_as_text", {"numeric_share": share}
-        parsed_dates, date_share = cleaning.parse_dates_safe(series)
+        parsed_dates, date_share = cleaning.parse_dates_safe(probe)
         if date_share > float(_cfg("date_parse_success_threshold", 0.90)):
             return "datetime", {"parsed_as": "text_dates", "date_share": date_share}
 

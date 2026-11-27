@@ -49,13 +49,12 @@ def _binary(series: pd.Series) -> bool:
 
 
 def _binary_num(series: pd.Series) -> pd.Series:
-    return series.map(
-        lambda v: (
-            1
-            if str(v).strip().lower() in ("yes", "y", "true", "1", "churned", "exited", "left")
-            else 0
-        )
+    """Vectorized binary -> 1/0 map (NaN treated as 0, matching map() history)."""
+    text = series.astype("string").str.strip().str.lower()
+    pos = pd.Series(
+        text.isin(("yes", "y", "true", "1", "churned", "exited", "left")), index=text.index
     )
+    return pos.astype("int64").astype("float64")
 
 
 def _insight(
@@ -382,16 +381,42 @@ def _insight_columns(insight: dict[str, Any]) -> set[str]:
     return cols
 
 
+def base_insights(df: pd.DataFrame, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """Share/gap/correlation/outlier candidates, ranked (no trend, no slicing).
+
+    Pure function of (df, meta), so the pipeline can compute it ONCE and let
+    each chart's generate_insights reuse it instead of recomputing per chart.
+    Order matches the historical generation order (share, gap, correlation,
+    outlier) so stable sorts keep identical tie order.
+    """
+    target = meta.get("likely_target")
+    measure = meta.get("likely_measure")
+    out: list[dict[str, Any]] = []
+    try:
+        out.extend(_share_insights(df, meta))
+        out.extend(_gap_insights(df, meta, target, measure))
+        out.extend(_correlation_insights(df, meta, measure))
+        out.extend(_outlier_insights(df, meta, measure))
+    except Exception as exc:  # never crash insight generation
+        logger.debug("insight generation error: %s", exc)
+    return out
+
+
 def generate_insights(
-    df: pd.DataFrame, meta: dict[str, Any], chart_config: dict[str, Any] | None = None
+    df: pd.DataFrame,
+    meta: dict[str, Any],
+    chart_config: dict[str, Any] | None = None,
+    base: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate ranked insights. Numbers in text are all derived from `evidence`.
 
     When `chart_config` (a recommendation dict with x/y) is given, only insights
     about that chart's own columns are returned - each chart shows only its own
     insights, never the global list.
+
+    `base` may carry a pre-computed `base_insights(df, meta)` list to avoid
+    recomputing the frame-wide insights for every chart.
     """
-    target = meta.get("likely_target")
     measure = meta.get("likely_measure")
     insights: list[dict[str, Any]] = []
     cfg = None
@@ -401,10 +426,7 @@ def generate_insights(
             cfg = {"x": c["x"], "y": c.get("y"), "agg": c.get("agg") or "mean"}
     try:
         insights.extend(_trend_insights(df, meta, measure, chart_cfg=cfg))
-        insights.extend(_share_insights(df, meta))
-        insights.extend(_gap_insights(df, meta, target, measure))
-        insights.extend(_correlation_insights(df, meta, measure))
-        insights.extend(_outlier_insights(df, meta, measure))
+        insights.extend(base if base is not None else base_insights(df, meta))
     except Exception as exc:  # never crash insight generation
         logger.debug("insight generation error: %s", exc)
     max_n = int(_cfg("max_insights", 8))

@@ -22,6 +22,7 @@ profiler:
   categorical_ratio: 0.05          # unique_ratio < this => categorical
   missing_pattern_min_group_share: 0.20  # missingness concentrated in a category of another col
   missing_pattern_min_lift: 2.0    # in-group missing rate must exceed overall rate by this
+  type_sample_rows: 50000          # type-detection shares computed on a seeded (42) sample above this
   skew_high: 1.0                   # |skew| above this switches to the skew-adjusted outlier fence
   outlier_iqr_k: 1.5               # IQR multiplier
   target_name_hints: [churn, attrition, target, label, exited, left, default, response, cancel]
@@ -58,6 +59,7 @@ stats:
   eta_sq_strong: 0.14
   min_group_size: 2                # groups smaller than this are dropped
   max_groups: 25                   # too many groups => test invalid
+  test_sample_rows: 50000          # tests above this n run on a seeded (42) sample
 
 charts:
   w_data_fit: 0.5

@@ -28,8 +28,13 @@ _BINARY_NEGATIVE = {"no", "n", "false", "0", "retained", "stayed"}
 def binary_to_numeric(series: pd.Series) -> pd.Series:
     """Map a Yes/No/1/0/True/False column to 1/0 for rate aggregation."""
     text = series.astype("string").str.strip().str.lower()
-    mapped = text.map(
-        lambda v: 1 if v in _BINARY_POSITIVE else (0 if v in _BINARY_NEGATIVE else np.nan)
+    mapped = pd.Series(
+        np.where(
+            text.isin(_BINARY_POSITIVE),
+            1.0,
+            np.where(text.isin(_BINARY_NEGATIVE), 0.0, np.nan),
+        ),
+        index=text.index,
     )
     numeric = pd.to_numeric(series, errors="coerce")
     # if the column was already numeric, keep its numeric values

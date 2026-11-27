@@ -102,11 +102,13 @@ def _stats_for(df: pd.DataFrame, x: str | None, y: str | None, agg: str | None) 
 
 
 def _binary_num(series: pd.Series) -> pd.Series:
-    """Map a binary Yes/No/1/0/True/False column to 1/0 numeric."""
-    uniq = [str(v).strip().lower() for v in series.dropna().unique()]
+    """Map a binary Yes/No/1/0/True/False column to 1/0 numeric (vectorized)."""
+    uniq = {str(v).strip().lower() for v in series.dropna().unique()}
     pos = {"yes", "y", "true", "1", "churned", "exited", "left"}
-    if set(uniq) <= pos | {"no", "n", "false", "0", "retained", "stayed"}:
-        return series.map(lambda v: 1 if str(v).strip().lower() in pos else 0)
+    if uniq <= pos | {"no", "n", "false", "0", "retained", "stayed"}:
+        text = series.astype("string").str.strip().str.lower()
+        # matches the historical map() behaviour: NaN -> 0 (non-churn side)
+        return text.isin(pos).astype("int64").astype("float64")
     return pd.to_numeric(series, errors="coerce")
 
 

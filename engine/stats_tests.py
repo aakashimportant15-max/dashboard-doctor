@@ -34,8 +34,24 @@ def _p(value: float) -> float | None:
     return float(value)
 
 
+def _sampled(*series: pd.Series) -> tuple[pd.Series, ...]:
+    """Deterministic sample when the inputs exceed stats.test_sample_rows.
+
+    Tests above the cap run on a seeded random sample (random_state=42) -
+    statistically equivalent for large n, and it keeps p-value/effect
+    computation bounded on very wide frames.
+    """
+    cap = int(_cfg("test_sample_rows", 50000))
+    first = series[0]
+    if cap <= 0 or len(first) <= cap:
+        return series
+    idx = first.sample(n=cap, random_state=42).index
+    return tuple(s.loc[idx] for s in series)
+
+
 def chi_square_independence(cat_a: pd.Series, cat_b: pd.Series) -> dict[str, Any]:
     """Chi-square test of independence with Cramer's V effect size."""
+    cat_a, cat_b = _sampled(cat_a, cat_b)
     a = cat_a.dropna().astype(str)
     b = cat_b.dropna().astype(str)
     if len(a) != len(b) or len(a) < 5:
@@ -69,6 +85,7 @@ def group_difference(categorical: pd.Series, numeric: pd.Series) -> dict[str, An
     max_groups = int(_cfg("max_groups", 25))
     if categorical.nunique() > max_groups:
         return _invalid("too many groups")
+    categorical, numeric = _sampled(categorical, numeric)
     df = pd.DataFrame({"g": categorical, "v": pd.to_numeric(numeric, errors="coerce")}).dropna()
     min_size = int(_cfg("min_group_size", 2))
     max_groups = int(_cfg("max_groups", 25))
@@ -126,6 +143,7 @@ def group_difference(categorical: pd.Series, numeric: pd.Series) -> dict[str, An
 
 def correlation(num_a: pd.Series, num_b: pd.Series) -> dict[str, Any]:
     """Pearson and Spearman correlation with p-values."""
+    num_a, num_b = _sampled(num_a, num_b)
     df = pd.DataFrame(
         {"a": pd.to_numeric(num_a, errors="coerce"), "b": pd.to_numeric(num_b, errors="coerce")}
     ).dropna()

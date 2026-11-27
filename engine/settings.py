@@ -38,6 +38,7 @@ _DEFAULT_RULES: dict[str, Any] = {
         "categorical_ratio": 0.05,
         "missing_pattern_min_group_share": 0.20,
         "missing_pattern_min_lift": 2.0,
+        "type_sample_rows": 50000,
         "skew_high": 1.0,
         "outlier_iqr_k": 1.5,
         "target_name_hints": [
@@ -106,6 +107,7 @@ _DEFAULT_RULES: dict[str, Any] = {
         "eta_sq_strong": 0.14,
         "min_group_size": 2,
         "max_groups": 25,
+        "test_sample_rows": 50000,
     },
     "charts": {
         "w_data_fit": 0.5,

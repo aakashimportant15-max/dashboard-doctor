@@ -180,10 +180,9 @@ def parse_dates_safe(series: pd.Series) -> tuple[pd.Series, float]:
                     fallback = pd.Series(pd.NaT, index=remaining.index, dtype="datetime64[ns]")
             good = fallback.dropna()
         if not good.empty:
-            # never treat plain numbers as dates
-            numeric_like = remaining.loc[good.index].map(
-                lambda v: pd.api.types.is_number(v) or str(v).strip().isdigit()
-            )
+            # never treat plain numbers as dates (vectorized isdigit check)
+            as_text = remaining.loc[good.index].astype("string")
+            numeric_like = as_text.str.strip().str.isdigit().fillna(False)
             good = good[~numeric_like.reindex(good.index).fillna(True)]
             if not good.empty:
                 parsed_parts.append(good)

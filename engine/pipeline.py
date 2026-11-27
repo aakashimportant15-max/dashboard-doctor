@@ -140,6 +140,8 @@ def analyze(
         recs = chart_rules.recommend(
             df, profile, target=profile.get("likely_target"), measure=profile.get("likely_measure")
         )
+        # frame-wide insights are computed ONCE; each chart reuses them
+        insight_base = insights.base_insights(df, profile)
         out = []
         for rec in recs:
             cfg = ChartConfig.from_dict(rec["config"])
@@ -147,7 +149,7 @@ def analyze(
             fixed_cfg = design_rules.apply_fixes(cfg, design_warn)
             rec["design_warnings"] = design_warn
             rec["config"] = fixed_cfg.to_dict()
-            rec["insights"] = insights.generate_insights(df, profile, rec)
+            rec["insights"] = insights.generate_insights(df, profile, rec, base=insight_base)
             out.append(rec)
         return out
 
