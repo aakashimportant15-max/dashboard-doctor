@@ -1,6 +1,6 @@
 # Dashboard Doctor
 
-[![CI](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/YOUR-ORG/YOUR-REPO/main/.github/badges/ci.json)](.github/workflows/ci.yml) [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](.github/workflows/ci.yml) [![Offline](https://img.shields.io/badge/runtime-100%25%20offline-green)](docs/DOCKER.md) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![CI](https://github.com/aakashimportant15-max/dashboard-doctor/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml) [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](.github/workflows/ci.yml) [![Offline](https://img.shields.io/badge/runtime-100%25%20offline-green)](docs/DOCKER.md) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 **A rule-based, privacy-first data-analysis engine.** Give it a CSV or Excel
 file and it profiles the data, scores quality (with the point impact of every
@@ -100,7 +100,7 @@ ALL OFFLINE CHECKS PASSED
 
 | metric | value | source |
 |---|---|---|
-| tests | 310 passed, 90% engine coverage | `pytest --cov=engine` |
+| tests | 317 passed, 90% engine coverage | `pytest --cov=engine` |
 | chart-recommendation benchmark | 61-case synthetic gold set; top-1 100%, **first-run blind 90%, 100% after rule tuning** (20 blind cases locked before the first run) | `benchmarks/results.md` |
 | performance | analyze 100k rows 25.9 s → **7.6 s**; 500k rows 153.4 s → **27.0 s**; peak memory 69 MB | `docs/PERFORMANCE.md` |
 | large-file loading | 100 MB CSV → 27.9 s, 60.8 MB peak, 500k sampled rows | `docs/PERFORMANCE.md` |
